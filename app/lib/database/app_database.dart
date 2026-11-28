@@ -2111,12 +2111,14 @@ class ProductWithStock {
   final Product product;
   final int stockMilli;
   final Map<String, int> stockByLocation;
+  final Map<String, String> locationNames;
   final int inTransitMilli;
 
   ProductWithStock({
     required this.product,
     required this.stockMilli,
     this.stockByLocation = const {},
+    this.locationNames = const {},
     this.inTransitMilli = 0,
   });
 

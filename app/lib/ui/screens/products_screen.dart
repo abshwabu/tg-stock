@@ -902,8 +902,9 @@ class _ProductsScreenState extends State<ProductsScreen> {
                   runSpacing: 4,
                   children: [
                     ...item.stockByLocation.entries.map((e) {
+                      final locName = item.locationNames[e.key] ?? e.key;
                       return Chip(
-                        label: Text('${e.key}: ${QuantityFormatter.formatDisplay(e.value)} ${p.unit}'),
+                        label: Text('$locName: ${QuantityFormatter.formatDisplay(e.value)} ${p.unit}'),
                         visualDensity: VisualDensity.compact,
                       );
                     }),
@@ -1278,6 +1279,7 @@ class _ProductsScreenState extends State<ProductsScreen> {
                                         runSpacing: 4,
                                         children: [
                                           ...item.stockByLocation.entries.map((e) {
+                                            final locName = item.locationNames[e.key] ?? e.key;
                                             return Container(
                                               padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
                                               decoration: BoxDecoration(
@@ -1291,7 +1293,7 @@ class _ProductsScreenState extends State<ProductsScreen> {
                                                 ),
                                               ),
                                               child: Text(
-                                                '${e.key}: ${QuantityFormatter.formatDisplay(e.value)}',
+                                                '$locName: ${QuantityFormatter.formatDisplay(e.value)}',
                                                 style: TextStyle(
                                                   fontSize: 11,
                                                   color: Theme.of(context).colorScheme.onSurfaceVariant,

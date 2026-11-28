@@ -577,6 +577,9 @@ class LedgerRepository {
 
     final prods = await (q..orderBy([(p) => OrderingTerm(expression: p.name, mode: OrderingMode.asc)])).get();
     final locationsEnabled = await getLocationsEnabled();
+    final Map<String, String> locationNames = locationsEnabled
+        ? {for (final loc in await listLocations(includeInactive: true)) loc.id: loc.name}
+        : const {};
 
     final result = <ProductWithStock>[];
     for (final p in prods) {
@@ -597,6 +600,7 @@ class LedgerRepository {
         product: p,
         stockMilli: effectiveStock,
         stockByLocation: stockMap,
+        locationNames: locationNames,
         inTransitMilli: inTransit,
       ));
     }
