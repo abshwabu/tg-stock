@@ -4,6 +4,7 @@ import 'package:flutter/material.dart';
 import 'package:intl/intl.dart';
 
 import '../../repositories/ledger_repository.dart';
+import '../../services/backup_service.dart';
 import '../../utils/money_formatter.dart';
 import '../../utils/quantity_formatter.dart';
 import '../theme.dart';
@@ -13,11 +14,13 @@ import 'sale_screen.dart';
 class HistoryScreen extends StatefulWidget {
   final LedgerRepository repository;
   final VoidCallback? onMutation;
+  final BackupService? backupService;
 
   const HistoryScreen({
     super.key,
     required this.repository,
     this.onMutation,
+    this.backupService,
   });
 
   @override
@@ -26,6 +29,7 @@ class HistoryScreen extends StatefulWidget {
 
 class _HistoryScreenState extends State<HistoryScreen> with SingleTickerProviderStateMixin {
   late final TabController _tabController;
+  late final BackupService _backupService;
   String _selectedFilter = 'all';
   Timer? _countdownTimer;
   List<SaleWithDetails> _salesList = [];
@@ -35,6 +39,8 @@ class _HistoryScreenState extends State<HistoryScreen> with SingleTickerProvider
   void initState() {
     super.initState();
     _tabController = TabController(length: 2, vsync: this);
+    _backupService = widget.backupService ??
+        BackupService(db: widget.repository.db, repository: widget.repository);
     _countdownTimer = Timer.periodic(const Duration(seconds: 10), (_) {
       if (mounted) setState(() {});
     });
@@ -178,12 +184,133 @@ class _HistoryScreenState extends State<HistoryScreen> with SingleTickerProvider
     }
   }
 
+  Future<void> _confirmClearHistory() async {
+    final isAm = Localizations.localeOf(context).languageCode == 'am';
+    bool isBackingUp = false;
+    bool backupCreated = false;
+    String? backupError;
+
+    final confirm = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => StatefulBuilder(
+        builder: (ctx, setDialogState) {
+          return AlertDialog(
+            title: Text(isAm ? '⚠️ ሁሉንም ታሪክ ማጽዳት?' : '⚠️ Clear All History?'),
+            content: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(
+                  isAm
+                      ? 'ይህ እርምጃ ሁሉንም የሽያጭ፣ የክፍያ እና የእንቅስቃሴ ታሪክ እስከመጨረሻው ይሰርዛል (የዕቃዎችን ክምችት ወደ 0 ይመልሳል)። ይህን መመለስ አይቻልም።\n\nከመሰረዝዎ በፊት እባክዎ ባካፕ (ኮፒ) ይፍጠሩ!'
+                      : 'This will permanently delete all sales, payments, and movement history (and reset product stock levels to 0). This cannot be undone.\n\nPlease create a backup before deleting so you can restore your data later if needed.',
+                ),
+                if (backupCreated) ...[
+                  const SizedBox(height: 12),
+                  Text(
+                    isAm ? '✅ ባካፕ ተፈጥሯል!' : '✅ Backup created!',
+                    style: const TextStyle(color: Colors.green, fontWeight: FontWeight.bold),
+                  ),
+                ],
+                if (backupError != null) ...[
+                  const SizedBox(height: 12),
+                  Text(
+                    isAm ? '❌ ባካፕ አልተሳካም: $backupError' : '❌ Backup failed: $backupError',
+                    style: const TextStyle(color: Colors.red, fontSize: 12),
+                  ),
+                ],
+              ],
+            ),
+            actions: [
+              TextButton(
+                onPressed: isBackingUp ? null : () => Navigator.of(ctx).pop(false),
+                child: Text(isAm ? 'ይቅር' : 'Cancel'),
+              ),
+              OutlinedButton.icon(
+                onPressed: isBackingUp
+                    ? null
+                    : () async {
+                        setDialogState(() {
+                          isBackingUp = true;
+                          backupError = null;
+                        });
+                        try {
+                          final file = await _backupService.createBackupFile();
+                          await _backupService.shareBackup(file);
+                          if (ctx.mounted) {
+                            setDialogState(() {
+                              backupCreated = true;
+                              isBackingUp = false;
+                            });
+                          }
+                        } catch (e) {
+                          if (ctx.mounted) {
+                            setDialogState(() {
+                              backupError = e.toString();
+                              isBackingUp = false;
+                            });
+                          }
+                        }
+                      },
+                icon: isBackingUp
+                    ? const SizedBox(
+                        width: 14,
+                        height: 14,
+                        child: CircularProgressIndicator(strokeWidth: 2),
+                      )
+                    : const Icon(Icons.backup_outlined, size: 16),
+                label: Text(isAm ? 'ባካፕ አዘጋጅ' : 'Create Backup'),
+              ),
+              FilledButton(
+                style: FilledButton.styleFrom(backgroundColor: Colors.red),
+                onPressed: isBackingUp ? null : () => Navigator.of(ctx).pop(true),
+                child: Text(isAm ? 'ሁሉንም አጽዳ' : 'Clear History'),
+              ),
+            ],
+          );
+        },
+      ),
+    );
+
+    if (confirm != true || !mounted) return;
+
+    try {
+      await widget.repository.clearHistory();
+      widget.onMutation?.call();
+      await _loadSales();
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            backgroundColor: Colors.green,
+            content: Text(isAm ? '🗑️ ሁሉም ታሪክ ተጽድቷል' : '🗑️ All history cleared'),
+          ),
+        );
+      }
+    } catch (e) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            backgroundColor: Colors.red,
+            content: Text(isAm ? 'ታሪክ ማጽዳት አልተሳካም: $e' : 'Failed to clear history: $e'),
+          ),
+        );
+      }
+    }
+  }
+
   @override
   Widget build(BuildContext context) {
     final isAm = Localizations.localeOf(context).languageCode == 'am';
     return Scaffold(
       appBar: AppBar(
         title: Text(isAm ? 'ታሪክ እና መዝገብ' : 'History & Ledger'),
+        actions: [
+          IconButton(
+            icon: const Icon(Icons.delete_sweep_outlined),
+            tooltip: isAm ? 'ታሪክ አጽዳ' : 'Clear History',
+            onPressed: _confirmClearHistory,
+          ),
+        ],
         bottom: TabBar(
           controller: _tabController,
           tabs: [

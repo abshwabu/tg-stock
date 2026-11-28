@@ -3347,4 +3347,17 @@ class LedgerRepository {
       endMs: endMs,
     );
   }
+
+  /// Permanently removes all transaction history (payments, movements, and sales)
+  /// while preserving catalog data (products, locations, customers, settings).
+  Future<void> clearHistory() async {
+    await db.transaction(() async {
+      await db.delete(db.payments).go();
+      await db.delete(db.movements).go();
+      await db.delete(db.sales).go();
+      await (db.delete(db.outboxEntries)
+            ..where((o) => o.entity.isIn(['sale', 'payment', 'movement'])))
+          .go();
+    });
+  }
 }
