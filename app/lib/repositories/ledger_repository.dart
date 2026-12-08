@@ -339,6 +339,7 @@ class SalesReportData {
   final int fromMs;
   final int toMs;
   final int totalRevenueCents;
+  final int totalVatCents;
   final int salesCount;
   final int? estimatedProfitCents;
   final int itemsWithCostCount;
@@ -349,6 +350,7 @@ class SalesReportData {
     required this.fromMs,
     required this.toMs,
     required this.totalRevenueCents,
+    this.totalVatCents = 0,
     required this.salesCount,
     this.estimatedProfitCents,
     required this.itemsWithCostCount,
@@ -399,6 +401,9 @@ class LedgerRepository {
     int costPriceCents = 0,
     int sellPriceCents = 0,
     bool askPrice = false,
+    bool hasVat = false,
+    String vatMode = 'before_vat',
+    int vatCents = 0,
     int? lowStockAtMilli,
     int? openingStockMilli,
     List<Map<String, dynamic>>? materials,
@@ -419,6 +424,9 @@ class LedgerRepository {
       costPriceCents: costPriceCents,
       sellPriceCents: sellPriceCents,
       askPrice: askPrice,
+      hasVat: hasVat,
+      vatMode: vatMode,
+      vatCents: hasVat ? vatCents : 0,
       lowStockAtMilli: lowStockAtMilli,
       materials: materials,
     );
@@ -445,6 +453,9 @@ class LedgerRepository {
     int costPriceCents = 0,
     int sellPriceCents = 0,
     bool askPrice = false,
+    bool hasVat = false,
+    String vatMode = 'before_vat',
+    int vatCents = 0,
     int? lowStockAtMilli,
     List<Map<String, dynamic>>? materials,
     required List<({
@@ -463,6 +474,22 @@ class LedgerRepository {
     for (final v in variants) {
       final vName = v.variant.trim();
       if (vName.isEmpty) continue;
+      int effectiveSellCents = sellPriceCents;
+      int effectiveVatCents = hasVat ? vatCents : 0;
+      if (v.sellPriceCents != null) {
+        if (hasVat) {
+          if (vatMode == 'before_vat') {
+            effectiveVatCents = VatCalculator.vatFromBeforePrice(v.sellPriceCents!);
+            effectiveSellCents = v.sellPriceCents! + effectiveVatCents;
+          } else {
+            effectiveSellCents = v.sellPriceCents!;
+            effectiveVatCents = VatCalculator.vatFromInclusivePrice(effectiveSellCents);
+          }
+        } else {
+          effectiveSellCents = v.sellPriceCents!;
+          effectiveVatCents = 0;
+        }
+      }
       final p = await createProduct(
         name: name,
         variant: vName,
@@ -471,8 +498,11 @@ class LedgerRepository {
         unit: unit,
         kind: kind,
         costPriceCents: v.costPriceCents ?? costPriceCents,
-        sellPriceCents: v.sellPriceCents ?? sellPriceCents,
+        sellPriceCents: effectiveSellCents,
         askPrice: askPrice,
+        hasVat: hasVat,
+        vatMode: vatMode,
+        vatCents: effectiveVatCents,
         lowStockAtMilli: lowStockAtMilli,
         openingStockMilli: kind == 'stockable' ? v.openingStockMilli : null,
         materials: materials,
@@ -832,6 +862,7 @@ class LedgerRepository {
           type: 'sale',
           qtyMilli: -item.qtyMilli.abs(), // Strictly negative for sale
           unitPriceCents: item.unitPriceCents,
+          vatCents: _computeLineVatCents(item),
           tracksStock: isStockable,
           note: note ?? 'Sale',
           locationId: targetLocId,
@@ -1794,6 +1825,23 @@ class LedgerRepository {
     await setSetting('block_sale_when_material_short', block ? 'true' : 'false');
   }
 
+  int _computeLineVatCents(SaleLineItem item) {
+    if (!item.product.hasVat) return 0;
+    final unitVat = (item.unitPriceCents == item.product.sellPriceCents && item.product.vatCents > 0)
+        ? item.product.vatCents
+        : VatCalculator.vatFromInclusivePrice(item.unitPriceCents);
+    return ((item.qtyMilli.abs() * unitVat) + 500) ~/ 1000;
+  }
+
+  Future<bool> getVatEnabled() async {
+    final val = await getSetting('vat_enabled', defaultValue: 'true');
+    return val == 'true' || val == '1';
+  }
+
+  Future<void> setVatEnabled(bool enabled) async {
+    await setSetting('vat_enabled', enabled ? 'true' : 'false');
+  }
+
   Future<String> getThemeMode() async {
     return (await getSetting('theme_mode', defaultValue: 'system'))!;
   }
@@ -1874,6 +1922,7 @@ class LedgerRepository {
         p.cost_price_cents,
         SUM(ABS(m.qty_milli)) AS total_qty_milli,
         SUM((ABS(m.qty_milli) * m.unit_price_cents) / 1000) AS total_revenue_cents,
+        SUM(COALESCE(m.vat_cents, 0)) AS total_vat_cents,
         COUNT(*) AS sale_item_count
       FROM movements m
       JOIN products p ON m.product_id = p.id
@@ -1896,6 +1945,7 @@ class LedgerRepository {
     ).get();
 
     int totalRevenueCents = 0;
+    int totalVatCents = 0;
     int salesCount = 0;
     int itemsWithCostCount = 0;
     int profitSum = 0;
@@ -1910,9 +1960,11 @@ class LedgerRepository {
       final costPrice = (row.data['cost_price_cents'] as num?)?.toInt() ?? 0;
       final qty = (row.data['total_qty_milli'] as num?)?.toInt() ?? 0;
       final rev = (row.data['total_revenue_cents'] as num?)?.toInt() ?? 0;
+      final vat = (row.data['total_vat_cents'] as num?)?.toInt() ?? 0;
       final count = (row.data['sale_item_count'] as num?)?.toInt() ?? 0;
 
       totalRevenueCents += rev;
+      totalVatCents += vat;
       salesCount += count;
 
       if (kind == 'stockable') {
@@ -1984,6 +2036,7 @@ class LedgerRepository {
       fromMs: fromMs,
       toMs: toMs,
       totalRevenueCents: totalRevenueCents,
+      totalVatCents: totalVatCents,
       salesCount: salesCount,
       estimatedProfitCents: itemsWithCostCount > 0 ? profitSum : null,
       itemsWithCostCount: itemsWithCostCount,
@@ -2492,6 +2545,7 @@ class LedgerRepository {
           type: 'sale',
           qtyMilli: -item.qtyMilli.abs(),
           unitPriceCents: item.unitPriceCents,
+          vatCents: _computeLineVatCents(item),
           tracksStock: isStockable,
           note: note ?? 'Sale',
           locationId: targetLocId,

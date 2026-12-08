@@ -181,8 +181,11 @@ class _ProductsScreenState extends State<ProductsScreen> {
 
   Future<void> _showAddOrEditProductDialog({Product? existing}) async {
     final isEdit = existing != null;
+    final vatEnabled = await widget.repository.getVatEnabled();
     String selectedKind = existing?.kind ?? 'stockable';
     bool askPrice = existing?.askPrice ?? false;
+    bool hasVat = existing?.hasVat ?? false;
+    String vatMode = existing?.vatMode ?? 'before_vat';
 
     final nameCtrl = TextEditingController(text: existing?.name ?? '');
     final variantCtrl = TextEditingController(text: existing?.variant ?? '');
@@ -190,8 +193,13 @@ class _ProductsScreenState extends State<ProductsScreen> {
     final unitCtrl = TextEditingController(
       text: existing?.unit ?? (selectedKind == 'service' ? 'service' : 'pcs'),
     );
+    final initialDisplayPriceCents = existing != null
+        ? ((existing.hasVat && existing.vatMode == 'before_vat')
+            ? (existing.sellPriceCents - existing.vatCents)
+            : existing.sellPriceCents)
+        : 0;
     final sellPriceCtrl = TextEditingController(
-      text: existing != null ? (existing.sellPriceCents / 100).toStringAsFixed(2) : '',
+      text: existing != null ? (initialDisplayPriceCents / 100).toStringAsFixed(2) : '',
     );
     final costPriceCtrl = TextEditingController(
       text: existing != null ? (existing.costPriceCents / 100).toStringAsFixed(2) : '',
@@ -248,7 +256,18 @@ class _ProductsScreenState extends State<ProductsScreen> {
           for (final m in materials) {
             estimatedMatCostCents += ((m.qtyMilli * m.materialProduct.costPriceCents) + 500) ~/ 1000;
           }
-          final sellPriceCents = MoneyFormatter.parseCents(sellPriceCtrl.text);
+          final enteredSellPriceCents = MoneyFormatter.parseCents(sellPriceCtrl.text);
+          final calculatedVatCents = hasVat
+              ? (vatMode == 'before_vat'
+                  ? VatCalculator.vatFromBeforePrice(enteredSellPriceCents)
+                  : VatCalculator.vatFromInclusivePrice(enteredSellPriceCents))
+              : 0;
+          final sellPriceCents = hasVat && vatMode == 'before_vat'
+              ? enteredSellPriceCents + calculatedVatCents
+              : enteredSellPriceCents;
+          final netSellPriceCents = hasVat
+              ? sellPriceCents - calculatedVatCents
+              : sellPriceCents;
           final costPriceCents = MoneyFormatter.parseCents(costPriceCtrl.text);
           final effectiveCostCents = isConsumable ? estimatedMatCostCents : costPriceCents;
           final isSellingLessThanCost = effectiveCostCents > 0 && sellPriceCents > 0 && sellPriceCents < effectiveCostCents;
@@ -407,6 +426,101 @@ class _ProductsScreenState extends State<ProductsScreen> {
                         ),
                       ],
                     ),
+                    if (vatEnabled || (isEdit && existing.hasVat)) ...[
+                      const SizedBox(height: 6),
+                      SwitchListTile(
+                        contentPadding: EdgeInsets.zero,
+                        dense: true,
+                        title: Text(
+                          dlgIsAm ? 'ቫት (15%) አለው' : 'Has VAT (15%)',
+                          style: const TextStyle(fontSize: 13.5, fontWeight: FontWeight.w600),
+                        ),
+                        value: hasVat,
+                        onChanged: (val) => setDialogState(() => hasVat = val),
+                      ),
+                      if (hasVat) ...[
+                        SegmentedButton<String>(
+                          segments: [
+                            ButtonSegment(
+                              value: 'before_vat',
+                              label: Text(
+                                dlgIsAm ? 'ከቫት በፊት (+15%)' : 'Before VAT (+15%)',
+                                style: const TextStyle(fontSize: 12),
+                              ),
+                            ),
+                            ButtonSegment(
+                              value: 'with_vat',
+                              label: Text(
+                                dlgIsAm ? 'ከቫት ጋር (15%)' : 'With VAT (incl.)',
+                                style: const TextStyle(fontSize: 12),
+                              ),
+                            ),
+                          ],
+                          selected: {vatMode},
+                          onSelectionChanged: (sel) {
+                            setDialogState(() => vatMode = sel.first);
+                          },
+                        ),
+                        if (enteredSellPriceCents > 0) ...[
+                          const SizedBox(height: 8),
+                          Container(
+                            padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
+                            decoration: BoxDecoration(
+                              color: Theme.of(context).colorScheme.surfaceContainerHighest.withValues(alpha: 0.5),
+                              borderRadius: BorderRadius.circular(8),
+                              border: Border.all(
+                                color: Theme.of(context).colorScheme.outlineVariant,
+                              ),
+                            ),
+                            child: Column(
+                              children: [
+                                Row(
+                                  mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                                  children: [
+                                    Text(
+                                      dlgIsAm ? 'ዋጋ (ከቫት በፊት):' : 'Price before VAT:',
+                                      style: const TextStyle(fontSize: 12),
+                                    ),
+                                    Text(
+                                      MoneyFormatter.formatCents(netSellPriceCents),
+                                      style: const TextStyle(fontSize: 12, fontWeight: FontWeight.w500),
+                                    ),
+                                  ],
+                                ),
+                                const SizedBox(height: 2),
+                                Row(
+                                  mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                                  children: [
+                                    Text(
+                                      dlgIsAm ? 'ቫት (15%):' : 'VAT (15%):',
+                                      style: const TextStyle(fontSize: 12),
+                                    ),
+                                    Text(
+                                      MoneyFormatter.formatCents(calculatedVatCents),
+                                      style: const TextStyle(fontSize: 12, fontWeight: FontWeight.w600),
+                                    ),
+                                  ],
+                                ),
+                                const Divider(height: 8),
+                                Row(
+                                  mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                                  children: [
+                                    Text(
+                                      dlgIsAm ? 'ጠቅላላ መሸጫ (ከቫት ጋር):' : 'Total Sell Price:',
+                                      style: const TextStyle(fontSize: 12.5, fontWeight: FontWeight.bold),
+                                    ),
+                                    Text(
+                                      MoneyFormatter.formatCents(sellPriceCents),
+                                      style: const TextStyle(fontSize: 12.5, fontWeight: FontWeight.bold),
+                                    ),
+                                  ],
+                                ),
+                              ],
+                            ),
+                          ),
+                        ],
+                      ],
+                    ],
                     if (isProduct || isService) ...[
                       const SizedBox(height: 10),
                       TextField(
@@ -854,7 +968,15 @@ class _ProductsScreenState extends State<ProductsScreen> {
       final name = nameCtrl.text.trim();
       final sku = skuCtrl.text.trim().isNotEmpty ? skuCtrl.text.trim() : null;
       final unit = unitCtrl.text.trim().isNotEmpty ? unitCtrl.text.trim() : 'pcs';
-      final sellPriceCents = MoneyFormatter.parseCents(sellPriceCtrl.text);
+      final enteredSellPriceCents = MoneyFormatter.parseCents(sellPriceCtrl.text);
+      final finalVatCents = hasVat
+          ? (vatMode == 'before_vat'
+              ? VatCalculator.vatFromBeforePrice(enteredSellPriceCents)
+              : VatCalculator.vatFromInclusivePrice(enteredSellPriceCents))
+          : 0;
+      final sellPriceCents = hasVat && vatMode == 'before_vat'
+          ? enteredSellPriceCents + finalVatCents
+          : enteredSellPriceCents;
       final costPriceCents = MoneyFormatter.parseCents(costPriceCtrl.text);
       final lowStockMilli = QuantityFormatter.parseQty(lowStockCtrl.text);
 
@@ -878,6 +1000,9 @@ class _ProductsScreenState extends State<ProductsScreen> {
             lowStockAtMilli: Value(selectedKind == 'stockable' && lowStockMilli > 0 ? lowStockMilli : null),
             kind: selectedKind,
             askPrice: selectedKind == 'service' ? askPrice : false,
+            hasVat: hasVat,
+            vatMode: vatMode,
+            vatCents: finalVatCents,
           );
           await widget.repository.updateProduct(updated, materials: materialPayload);
         } else {
@@ -893,6 +1018,9 @@ class _ProductsScreenState extends State<ProductsScreen> {
               costPriceCents: costPriceCents,
               lowStockAtMilli: selectedKind == 'stockable' && lowStockMilli > 0 ? lowStockMilli : null,
               askPrice: selectedKind == 'service' ? askPrice : false,
+              hasVat: hasVat,
+              vatMode: vatMode,
+              vatCents: finalVatCents,
               materials: materialPayload,
               variants: validVariants.map((v) {
                 final vSellText = v.sellPriceCtrl.text.trim();
@@ -920,6 +1048,9 @@ class _ProductsScreenState extends State<ProductsScreen> {
               openingStockMilli: selectedKind == 'stockable' && openingMilli > 0 ? openingMilli : null,
               kind: selectedKind,
               askPrice: selectedKind == 'service' ? askPrice : false,
+              hasVat: hasVat,
+              vatMode: vatMode,
+              vatCents: finalVatCents,
               materials: materialPayload,
             );
           }
@@ -1041,6 +1172,15 @@ class _ProductsScreenState extends State<ProductsScreen> {
                   ),
                 ],
               ),
+              if (p.hasVat && p.vatCents > 0) ...[
+                const SizedBox(height: 4),
+                Text(
+                  sheetIsAm
+                      ? 'ቫት (15%): ${MoneyFormatter.formatCents(p.vatCents)} (ከቫት በፊት: ${MoneyFormatter.formatCents(p.sellPriceCents - p.vatCents)})'
+                      : 'VAT (15%): ${MoneyFormatter.formatCents(p.vatCents)} (Before VAT: ${MoneyFormatter.formatCents(p.sellPriceCents - p.vatCents)})',
+                  style: TextStyle(color: Theme.of(context).colorScheme.onSurfaceVariant, fontSize: 12),
+                ),
+              ],
               const SizedBox(height: 6),
               if (isStockable)
                 Text(

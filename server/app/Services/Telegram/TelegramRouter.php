@@ -232,6 +232,8 @@ class TelegramRouter
                 $this->settingsHandler->handleToggleNegativeStock($cqId, $chatId, $messageId, $user);
             } elseif ($action === 'toggle' && $id === 'calendar') {
                 $this->settingsHandler->handleToggleCalendar($cqId, $chatId, $messageId, $user);
+            } elseif ($action === 'toggle' && $id === 'vat') {
+                $this->settingsHandler->handleToggleVat($cqId, $chatId, $messageId, $user);
             } else {
                 $this->telegram->answerCallbackQuery($cqId);
             }
@@ -506,12 +508,35 @@ class TelegramRouter
             } elseif ($id === 'unit') {
                 $unit = $parts[3] ?? 'pcs';
                 $this->botState->next($chatId, 'cost_price', ['unit' => $unit]);
-                $skipBtn = TelegramUi::inlineKeyboard([
-                    [['text' => __('btn_skip'), 'callback_data' => 'prod:add:skip_cost']],
-                ]);
-                $this->telegram->sendMessage($chatId, __('add_product_cost_price'), [
-                    'reply_markup' => $skipBtn,
-                ]);
+                $this->productHandler->promptCostPrice($chatId, $user);
+            } elseif ($id === 'vat') {
+                $vatMode = ($parts[3] ?? 'before_vat') === 'with_vat' ? 'with_vat' : 'before_vat';
+                $state = $this->botState->get($chatId);
+                if ($state !== null) {
+                    $enteredCents = (int) ($state->data['sell_price_cents'] ?? 0);
+                    if ($vatMode === 'before_vat') {
+                        $vatCents = \App\Models\Product::calculateVatFromBeforePrice($enteredCents);
+                        $totalCents = $enteredCents + $vatCents;
+                    } else {
+                        $totalCents = $enteredCents;
+                        $vatCents = \App\Models\Product::calculateVatFromInclusivePrice($enteredCents);
+                    }
+                    $this->botState->next($chatId, 'cost_price', [
+                        'has_vat' => true,
+                        'vat_mode' => $vatMode,
+                        'vat_cents' => $vatCents,
+                        'sell_price_cents' => $totalCents,
+                    ]);
+                    $locale = $user?->language ?? 'am';
+                    $netF = number_format(($totalCents - $vatCents) / 100, 2);
+                    $vatF = number_format($vatCents / 100, 2);
+                    $totF = number_format($totalCents / 100, 2);
+                    $info = $locale === 'en'
+                        ? "🧾 <b>VAT (15%) Applied:</b>\n• Before VAT: {$netF} ETB\n• VAT (15%): {$vatF} ETB\n• Total Sell Price: <b>{$totF} ETB</b>"
+                        : "🧾 <b>15% ቫት ተሰልቷል:</b>\n• ከቫት በፊት: {$netF} ብር\n• ቫት (15%): {$vatF} ብር\n• ጠቅላላ መሸጫ: <b>{$totF} ብር</b>";
+                    $this->telegram->sendMessage($chatId, $info);
+                    $this->productHandler->promptCostPrice($chatId, $user);
+                }
             } elseif ($id === 'skip_cost') {
                 $state = $this->botState->get($chatId);
                 if ($state !== null) {

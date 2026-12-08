@@ -109,6 +109,13 @@ class SalesService
             $saleMovId = (string) Str::uuid7();
             $warnings = [];
             $consumeMovements = [];
+            $lineVatCents = 0;
+            if ($productModel->has_vat) {
+                $unitVat = ($priceCents === (int) $productModel->sell_price_cents && (int) $productModel->vat_cents > 0)
+                    ? (int) $productModel->vat_cents
+                    : Product::calculateVatFromInclusivePrice($priceCents);
+                $lineVatCents = (int) round(($soldQtyMilli * $unitVat) / 1000, 0, PHP_ROUND_HALF_UP);
+            }
 
             if ($productModel->isStockable()) {
                 // 1. Stockable: sale movement with tracks_stock=true
@@ -125,6 +132,7 @@ class SalesService
                     'source_movement_id' => null,
                     'qty_milli' => -$soldQtyMilli,
                     'unit_price_cents' => $priceCents,
+                    'vat_cents' => $lineVatCents,
                     'note' => $note,
                     'created_at_ms' => $nowMs,
                 ]);
@@ -153,6 +161,7 @@ class SalesService
                     'source_movement_id' => null,
                     'qty_milli' => -$soldQtyMilli,
                     'unit_price_cents' => $priceCents,
+                    'vat_cents' => $lineVatCents,
                     'note' => $note,
                     'created_at_ms' => $nowMs,
                 ]);
@@ -180,6 +189,7 @@ class SalesService
                 'source_movement_id' => null,
                 'qty_milli' => -$soldQtyMilli,
                 'unit_price_cents' => $priceCents,
+                'vat_cents' => $lineVatCents,
                 'note' => $note,
                 'created_at_ms' => $nowMs,
             ]);

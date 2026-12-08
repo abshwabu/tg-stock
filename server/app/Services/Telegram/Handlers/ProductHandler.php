@@ -226,6 +226,13 @@ class ProductHandler
             ? "• ልዩነት: <b>" . htmlspecialchars($product->variant, ENT_QUOTES) . "</b>\n"
             : "";
 
+        $vatLineEn = ($product->has_vat && $product->vat_cents > 0)
+            ? "• VAT (15%): <b>" . number_format($product->vat_cents / 100, 2) . " ETB</b> (Before VAT: " . number_format(($product->sell_price_cents - $product->vat_cents) / 100, 2) . " ETB)\n"
+            : "";
+        $vatLineAm = ($product->has_vat && $product->vat_cents > 0)
+            ? "• ቫት (15%): <b>" . number_format($product->vat_cents / 100, 2) . " ETB</b> (ከቫት በፊት: " . number_format(($product->sell_price_cents - $product->vat_cents) / 100, 2) . " ETB)\n"
+            : "";
+
         $siblingText = '';
         if (!empty($product->variant_group_id)) {
             $siblings = Product::withoutGlobalScope(ShopScope::class)
@@ -249,6 +256,7 @@ class ProductHandler
             $cardText = "📦 <b>Product Card: {$displayName}</b> {$badge}\n"
                 . $variantLineEn
                 . "• Selling Price: <b>{$sellPriceStr}</b>\n"
+                . $vatLineEn
                 . "• Cost Price: <b>{$costPriceStr}</b>\n"
                 . "• Total Stock: <b>{$totalStockFormatted} {$product->unit}</b>\n"
                 . $thresholdLineEn
@@ -261,6 +269,7 @@ class ProductHandler
             $cardText = "📦 <b>የዕቃ ካርድ: {$displayName}</b> {$badge}\n"
                 . $variantLineAm
                 . "• የመሸጫ ዋጋ: <b>{$sellPriceStr}</b>\n"
+                . $vatLineAm
                 . "• የግዢ ዋጋ: <b>{$costPriceStr}</b>\n"
                 . "• ጠቅላላ ስቶክ: <b>{$totalStockFormatted} {$product->unit}</b>\n"
                 . $thresholdLineAm
@@ -576,6 +585,41 @@ class ProductHandler
     }
 
     /**
+     * Prompt for cost price (with optional VAT toggle buttons if shop has VAT enabled).
+     */
+    public function promptCostPrice(int|string $chatId, ?User $user): void
+    {
+        $locale = $user?->language ?? 'am';
+        app()->setLocale($locale);
+
+        $shop = $user?->shop_id ? Shop::find($user->shop_id) : null;
+        $vatEnabled = $shop ? (bool) ($shop->vat_enabled ?? true) : true;
+        $state = $this->botState->get($chatId);
+        $hasVat = (bool) ($state?->data['has_vat'] ?? false);
+
+        $rows = [
+            [['text' => __('btn_skip'), 'callback_data' => 'prod:add:skip_cost']],
+        ];
+
+        if ($vatEnabled && !$hasVat) {
+            $rows[] = [
+                [
+                    'text' => $locale === 'en' ? '🧾 +15% VAT (Before VAT)' : '🧾 +15% ቫት ጨምር (ከቫት በፊት)',
+                    'callback_data' => 'prod:add:vat:before_vat',
+                ],
+                [
+                    'text' => $locale === 'en' ? '🧾 Incl. 15% VAT (With VAT)' : '🧾 15% ቫት አውጣ (ከቫት ጋር)',
+                    'callback_data' => 'prod:add:vat:with_vat',
+                ],
+            ];
+        }
+
+        $this->telegram->sendMessage($chatId, __('add_product_cost_price'), [
+            'reply_markup' => TelegramUi::inlineKeyboard($rows),
+        ]);
+    }
+
+    /**
      * Finalize product creation and log to changes table.
      */
     public function finalizeProductCreation(int|string $chatId, int $costCents, array $data, ?User $user): void
@@ -594,6 +638,9 @@ class ProductHandler
             'unit' => $data['unit'] ?? 'pcs',
             'sell_price_cents' => (int) ($data['sell_price_cents'] ?? 0),
             'cost_price_cents' => $costCents,
+            'has_vat' => (bool) ($data['has_vat'] ?? false),
+            'vat_mode' => $data['vat_mode'] ?? 'before_vat',
+            'vat_cents' => (bool) ($data['has_vat'] ?? false) ? (int) ($data['vat_cents'] ?? 0) : 0,
             'is_active' => true,
             'updated_at_ms' => $nowMs,
         ]);
@@ -812,10 +859,30 @@ class ProductHandler
             return;
         }
 
+        $hasVat = (bool) ($data['has_vat'] ?? false);
+        $vatMode = $data['vat_mode'] ?? 'before_vat';
+        $baseVatCents = $hasVat ? (int) ($data['vat_cents'] ?? 0) : 0;
+
         $createdCount = 0;
         foreach ($variants as $idx => $v) {
             $productId = (string) Str::uuid7();
-            $sellCents = $v['sell_price_cents'] !== null ? (int) $v['sell_price_cents'] : $baseSellCents;
+            $sellCents = $baseSellCents;
+            $vatCents = $baseVatCents;
+            if ($v['sell_price_cents'] !== null) {
+                $entered = (int) $v['sell_price_cents'];
+                if ($hasVat) {
+                    if ($vatMode === 'before_vat') {
+                        $vatCents = Product::calculateVatFromBeforePrice($entered);
+                        $sellCents = $entered + $vatCents;
+                    } else {
+                        $sellCents = $entered;
+                        $vatCents = Product::calculateVatFromInclusivePrice($entered);
+                    }
+                } else {
+                    $sellCents = $entered;
+                    $vatCents = 0;
+                }
+            }
             $product = Product::withoutGlobalScope(ShopScope::class)->create([
                 'id' => $productId,
                 'shop_id' => $shopId,
@@ -826,6 +893,9 @@ class ProductHandler
                 'unit' => $unit,
                 'sell_price_cents' => $sellCents,
                 'cost_price_cents' => $costCents,
+                'has_vat' => $hasVat,
+                'vat_mode' => $vatMode,
+                'vat_cents' => $vatCents,
                 'is_active' => true,
                 'updated_at_ms' => $nowMs + $idx,
             ]);

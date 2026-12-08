@@ -84,6 +84,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
   int _defaultLowStockMilli = 5000;
   bool _allowNegativeStock = false;
   bool _blockSaleWhenMaterialShort = false;
+  bool _vatEnabled = true;
 
   // Backup state
   int _backupReminderDays = 7;
@@ -182,6 +183,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
     final dubeDays = await widget.repository.getDubeDefaultDays();
     final reqRef = await widget.repository.getRequirePaymentReference();
     final dubeTime = await widget.repository.getDubeReminderTime();
+    final vatEnabled = await widget.repository.getVatEnabled();
 
     if (mounted) {
       setState(() {
@@ -199,6 +201,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
         _defaultLowStockMilli = lowStock;
         _allowNegativeStock = allowNeg;
         _blockSaleWhenMaterialShort = blockMatShort;
+        _vatEnabled = vatEnabled;
         _backupReminderDays = reminderDays;
         _lastBackupMs = lastBackup;
         _notificationsEnabled = notifs;
@@ -1001,6 +1004,29 @@ class _SettingsScreenState extends State<SettingsScreen> {
                         value: _blockSaleWhenMaterialShort,
                         onChanged: (val) async {
                           await widget.repository.setBlockSaleWhenMaterialShort(val);
+                          await _loadAllSettings();
+                        },
+                      ),
+                      const Divider(height: 1),
+                      SwitchListTile(
+                        secondary: const Icon(Icons.percent_rounded),
+                        title: Text(
+                          _t(
+                            en: 'Enable VAT (15%)',
+                            am: 'ቫት (15%) ተጠቀም',
+                            om: 'VAT (15%) Fayyadami',
+                          ),
+                        ),
+                        subtitle: Text(
+                          _t(
+                            en: 'Show Has VAT option when creating products and track VAT separately in reports',
+                            am: 'ዕቃ ሲመዘገብ የቫት አማራጭ ያሳያል እና ቫትን ለብቻው ይመዘግባል',
+                            om: 'Yeroo meeshaa galchitan filannoo VAT agarsiisa',
+                          ),
+                        ),
+                        value: _vatEnabled,
+                        onChanged: (val) async {
+                          await widget.repository.setVatEnabled(val);
                           await _loadAllSettings();
                         },
                       ),

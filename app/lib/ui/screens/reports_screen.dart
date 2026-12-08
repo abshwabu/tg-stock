@@ -547,6 +547,64 @@ class _ReportsScreenState extends State<ReportsScreen> {
             ),
           ],
         ),
+        if ((report?.totalVatCents ?? 0) > 0) ...[
+          const SizedBox(height: 10),
+          Builder(builder: (ctx) {
+            final isDark = Theme.of(ctx).brightness == Brightness.dark;
+            final vatCents = report!.totalVatCents;
+            final netRevCents = revCents - vatCents;
+            return Card(
+              elevation: isDark ? 0 : 1,
+              shape: RoundedRectangleBorder(
+                borderRadius: BorderRadius.circular(12),
+                side: BorderSide(color: Theme.of(ctx).colorScheme.outlineVariant, width: 0.8),
+              ),
+              child: Padding(
+                padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
+                child: Row(
+                  mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                  children: [
+                    Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Text(
+                          isAm ? 'የተሰበሰበ ቫት (15%)' : 'VAT Collected (15%)',
+                          style: TextStyle(
+                            fontSize: 11.5,
+                            fontWeight: FontWeight.bold,
+                            color: Theme.of(ctx).colorScheme.onSurfaceVariant,
+                          ),
+                        ),
+                        const SizedBox(height: 2),
+                        Text(
+                          MoneyFormatter.formatCents(vatCents),
+                          style: const TextStyle(fontSize: 16, fontWeight: FontWeight.bold),
+                        ),
+                      ],
+                    ),
+                    Column(
+                      crossAxisAlignment: CrossAxisAlignment.end,
+                      children: [
+                        Text(
+                          isAm ? 'የሽያጭ ገቢ (ከቫት በፊት)' : 'Net Sales (Before VAT)',
+                          style: TextStyle(
+                            fontSize: 11.5,
+                            color: Theme.of(ctx).colorScheme.onSurfaceVariant,
+                          ),
+                        ),
+                        const SizedBox(height: 2),
+                        Text(
+                          MoneyFormatter.formatCents(netRevCents),
+                          style: const TextStyle(fontSize: 14, fontWeight: FontWeight.w600),
+                        ),
+                      ],
+                    ),
+                  ],
+                ),
+              ),
+            );
+          }),
+        ],
         if (profitCents != null) ...[
           const SizedBox(height: 6),
           Padding(

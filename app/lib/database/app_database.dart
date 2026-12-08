@@ -98,6 +98,9 @@ class Products extends Table {
   IntColumn get costPriceCents => integer().withDefault(const Constant(0))();
   IntColumn get sellPriceCents => integer().withDefault(const Constant(0))();
   BoolColumn get askPrice => boolean().withDefault(const Constant(false))();
+  BoolColumn get hasVat => boolean().withDefault(const Constant(false))();
+  TextColumn get vatMode => text().withDefault(const Constant('before_vat'))();
+  IntColumn get vatCents => integer().withDefault(const Constant(0))();
   IntColumn get lowStockAtMilli => integer().nullable()();
   BoolColumn get isActive => boolean().withDefault(const Constant(true))();
   IntColumn get kindChangedAtMs => integer().nullable()();
@@ -130,6 +133,7 @@ class Movements extends Table {
   IntColumn get qtyMilli =>
       integer()(); // signed integer thousandths (e.g. 5000 = 5.000, -2500 = -2.500)
   IntColumn get unitPriceCents => integer().withDefault(const Constant(0))();
+  IntColumn get vatCents => integer().withDefault(const Constant(0))();
   BoolColumn get tracksStock => boolean().withDefault(const Constant(true))();
   TextColumn get note => text().nullable()();
   IntColumn get createdAtMs => integer()();
@@ -266,7 +270,7 @@ class AppDatabase extends _$AppDatabase {
   AppDatabase.inMemory() : super(NativeDatabase.memory());
 
   @override
-  int get schemaVersion => 5;
+  int get schemaVersion => 6;
 
   @override
   MigrationStrategy get migration => MigrationStrategy(
@@ -278,6 +282,7 @@ class AppDatabase extends _$AppDatabase {
       await _seedStarterPaymentProviders();
       await _seedDefaultPaymentSettings();
       await _seedDefaultSetting('block_sale_when_material_short', 'false');
+      await _seedDefaultSetting('vat_enabled', 'true');
       await backfillLegacySales();
     },
     onUpgrade: (m, from, to) async {
@@ -346,6 +351,14 @@ class AppDatabase extends _$AppDatabase {
       if (from < 5) {
         await m.addColumn(products, products.variant);
         await m.addColumn(products, products.variantGroupId);
+      }
+
+      if (from < 6) {
+        await m.addColumn(products, products.hasVat);
+        await m.addColumn(products, products.vatMode);
+        await m.addColumn(products, products.vatCents);
+        await m.addColumn(movements, movements.vatCents);
+        await _seedDefaultSetting('vat_enabled', 'true');
       }
 
       if (from < 3) {
@@ -613,6 +626,9 @@ class AppDatabase extends _$AppDatabase {
     int costPriceCents = 0,
     int sellPriceCents = 0,
     bool askPrice = false,
+    bool hasVat = false,
+    String vatMode = 'before_vat',
+    int vatCents = 0,
     int? lowStockAtMilli,
     int? kindChangedAtMs,
     List<Map<String, dynamic>>? materials,
@@ -634,6 +650,9 @@ class AppDatabase extends _$AppDatabase {
         costPriceCents: costPriceCents,
         sellPriceCents: sellPriceCents,
         askPrice: askPrice,
+        hasVat: hasVat,
+        vatMode: vatMode,
+        vatCents: hasVat ? vatCents : 0,
         kindChangedAtMs: kindChangedAtMs,
         lowStockAtMilli: lowStockAtMilli,
         isActive: true,
@@ -677,6 +696,9 @@ class AppDatabase extends _$AppDatabase {
         'cost_price_cents': costPriceCents,
         'sell_price_cents': sellPriceCents,
         'ask_price': askPrice,
+        'has_vat': hasVat,
+        'vat_mode': vatMode,
+        'vat_cents': hasVat ? vatCents : 0,
         'materials': wireMaterials,
         'kind_changed_at': kindChangedAtMs,
         'low_stock_at': lowStockAtMilli != null
@@ -765,6 +787,9 @@ class AppDatabase extends _$AppDatabase {
         'cost_price_cents': updated.costPriceCents,
         'sell_price_cents': updated.sellPriceCents,
         'ask_price': updated.askPrice,
+        'has_vat': updated.hasVat,
+        'vat_mode': updated.vatMode,
+        'vat_cents': updated.hasVat ? updated.vatCents : 0,
         'materials': wireMaterials,
         'kind_changed_at': updated.kindChangedAtMs,
         'low_stock_at': updated.lowStockAtMilli != null
@@ -863,6 +888,7 @@ class AppDatabase extends _$AppDatabase {
     required int
     qtyMilli, // signed: positive for intake, negative for sale/consume
     int unitPriceCents = 0,
+    int vatCents = 0,
     bool tracksStock = true,
     String? note,
     String? locationId,
@@ -893,6 +919,7 @@ class AppDatabase extends _$AppDatabase {
         type: type,
         qtyMilli: qtyMilli,
         unitPriceCents: unitPriceCents,
+        vatCents: vatCents,
         tracksStock: tracksStock,
         note: note,
         createdAtMs: nowMs,
@@ -915,6 +942,7 @@ class AppDatabase extends _$AppDatabase {
         'tracks_stock': tracksStock,
         'qty': QuantityFormatter.toWireQty(qtyMilli),
         'unit_price_cents': unitPriceCents,
+        'vat_cents': vatCents,
         'note': note,
         'created_at': nowMs,
       };
@@ -2152,6 +2180,22 @@ extension ProductDisplayExtension on Product {
   String get displayName {
     final v = variant?.trim() ?? '';
     return v.isNotEmpty ? '$name ($v)' : name;
+  }
+}
+
+class VatCalculator {
+  static const int ratePercent = 15;
+
+  /// Calculates 15% VAT cents when price is entered before VAT.
+  static int vatFromBeforePrice(int beforeVatCents) {
+    if (beforeVatCents <= 0) return 0;
+    return ((beforeVatCents * 15) + 50) ~/ 100;
+  }
+
+  /// Extracts 15% VAT cents when price is entered inclusive of VAT.
+  static int vatFromInclusivePrice(int withVatCents) {
+    if (withVatCents <= 0) return 0;
+    return ((withVatCents * 15) + 57) ~/ 115;
   }
 }
 

@@ -36,6 +36,7 @@ class Shop extends Model
         'dube_default_days',
         'require_payment_reference',
         'block_sale_when_material_short',
+        'vat_enabled',
         'dube_reminder_last_sent_date',
     ];
 
@@ -50,6 +51,7 @@ class Shop extends Model
         'dube_default_days' => 'integer',
         'require_payment_reference' => 'boolean',
         'block_sale_when_material_short' => 'boolean',
+        'vat_enabled' => 'boolean',
         'created_at' => 'datetime',
         'updated_at' => 'datetime',
     ];

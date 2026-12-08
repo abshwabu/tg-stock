@@ -116,6 +116,43 @@ class $ProductsTable extends Products with TableInfo<$ProductsTable, Product> {
     ),
     defaultValue: const Constant(false),
   );
+  static const VerificationMeta _hasVatMeta = const VerificationMeta('hasVat');
+  @override
+  late final GeneratedColumn<bool> hasVat = GeneratedColumn<bool>(
+    'has_vat',
+    aliasedName,
+    false,
+    type: DriftSqlType.bool,
+    requiredDuringInsert: false,
+    defaultConstraints: GeneratedColumn.constraintIsAlways(
+      'CHECK ("has_vat" IN (0, 1))',
+    ),
+    defaultValue: const Constant(false),
+  );
+  static const VerificationMeta _vatModeMeta = const VerificationMeta(
+    'vatMode',
+  );
+  @override
+  late final GeneratedColumn<String> vatMode = GeneratedColumn<String>(
+    'vat_mode',
+    aliasedName,
+    false,
+    type: DriftSqlType.string,
+    requiredDuringInsert: false,
+    defaultValue: const Constant('before_vat'),
+  );
+  static const VerificationMeta _vatCentsMeta = const VerificationMeta(
+    'vatCents',
+  );
+  @override
+  late final GeneratedColumn<int> vatCents = GeneratedColumn<int>(
+    'vat_cents',
+    aliasedName,
+    false,
+    type: DriftSqlType.int,
+    requiredDuringInsert: false,
+    defaultValue: const Constant(0),
+  );
   static const VerificationMeta _lowStockAtMilliMeta = const VerificationMeta(
     'lowStockAtMilli',
   );
@@ -187,6 +224,9 @@ class $ProductsTable extends Products with TableInfo<$ProductsTable, Product> {
     costPriceCents,
     sellPriceCents,
     askPrice,
+    hasVat,
+    vatMode,
+    vatCents,
     lowStockAtMilli,
     isActive,
     kindChangedAtMs,
@@ -273,6 +313,24 @@ class $ProductsTable extends Products with TableInfo<$ProductsTable, Product> {
       context.handle(
         _askPriceMeta,
         askPrice.isAcceptableOrUnknown(data['ask_price']!, _askPriceMeta),
+      );
+    }
+    if (data.containsKey('has_vat')) {
+      context.handle(
+        _hasVatMeta,
+        hasVat.isAcceptableOrUnknown(data['has_vat']!, _hasVatMeta),
+      );
+    }
+    if (data.containsKey('vat_mode')) {
+      context.handle(
+        _vatModeMeta,
+        vatMode.isAcceptableOrUnknown(data['vat_mode']!, _vatModeMeta),
+      );
+    }
+    if (data.containsKey('vat_cents')) {
+      context.handle(
+        _vatCentsMeta,
+        vatCents.isAcceptableOrUnknown(data['vat_cents']!, _vatCentsMeta),
       );
     }
     if (data.containsKey('low_stock_at_milli')) {
@@ -368,6 +426,18 @@ class $ProductsTable extends Products with TableInfo<$ProductsTable, Product> {
         DriftSqlType.bool,
         data['${effectivePrefix}ask_price'],
       )!,
+      hasVat: attachedDatabase.typeMapping.read(
+        DriftSqlType.bool,
+        data['${effectivePrefix}has_vat'],
+      )!,
+      vatMode: attachedDatabase.typeMapping.read(
+        DriftSqlType.string,
+        data['${effectivePrefix}vat_mode'],
+      )!,
+      vatCents: attachedDatabase.typeMapping.read(
+        DriftSqlType.int,
+        data['${effectivePrefix}vat_cents'],
+      )!,
       lowStockAtMilli: attachedDatabase.typeMapping.read(
         DriftSqlType.int,
         data['${effectivePrefix}low_stock_at_milli'],
@@ -408,6 +478,9 @@ class Product extends DataClass implements Insertable<Product> {
   final int costPriceCents;
   final int sellPriceCents;
   final bool askPrice;
+  final bool hasVat;
+  final String vatMode;
+  final int vatCents;
   final int? lowStockAtMilli;
   final bool isActive;
   final int? kindChangedAtMs;
@@ -424,6 +497,9 @@ class Product extends DataClass implements Insertable<Product> {
     required this.costPriceCents,
     required this.sellPriceCents,
     required this.askPrice,
+    required this.hasVat,
+    required this.vatMode,
+    required this.vatCents,
     this.lowStockAtMilli,
     required this.isActive,
     this.kindChangedAtMs,
@@ -449,6 +525,9 @@ class Product extends DataClass implements Insertable<Product> {
     map['cost_price_cents'] = Variable<int>(costPriceCents);
     map['sell_price_cents'] = Variable<int>(sellPriceCents);
     map['ask_price'] = Variable<bool>(askPrice);
+    map['has_vat'] = Variable<bool>(hasVat);
+    map['vat_mode'] = Variable<String>(vatMode);
+    map['vat_cents'] = Variable<int>(vatCents);
     if (!nullToAbsent || lowStockAtMilli != null) {
       map['low_stock_at_milli'] = Variable<int>(lowStockAtMilli);
     }
@@ -479,6 +558,9 @@ class Product extends DataClass implements Insertable<Product> {
       costPriceCents: Value(costPriceCents),
       sellPriceCents: Value(sellPriceCents),
       askPrice: Value(askPrice),
+      hasVat: Value(hasVat),
+      vatMode: Value(vatMode),
+      vatCents: Value(vatCents),
       lowStockAtMilli: lowStockAtMilli == null && nullToAbsent
           ? const Value.absent()
           : Value(lowStockAtMilli),
@@ -509,6 +591,9 @@ class Product extends DataClass implements Insertable<Product> {
       costPriceCents: serializer.fromJson<int>(json['costPriceCents']),
       sellPriceCents: serializer.fromJson<int>(json['sellPriceCents']),
       askPrice: serializer.fromJson<bool>(json['askPrice']),
+      hasVat: serializer.fromJson<bool>(json['hasVat']),
+      vatMode: serializer.fromJson<String>(json['vatMode']),
+      vatCents: serializer.fromJson<int>(json['vatCents']),
       lowStockAtMilli: serializer.fromJson<int?>(json['lowStockAtMilli']),
       isActive: serializer.fromJson<bool>(json['isActive']),
       kindChangedAtMs: serializer.fromJson<int?>(json['kindChangedAtMs']),
@@ -530,6 +615,9 @@ class Product extends DataClass implements Insertable<Product> {
       'costPriceCents': serializer.toJson<int>(costPriceCents),
       'sellPriceCents': serializer.toJson<int>(sellPriceCents),
       'askPrice': serializer.toJson<bool>(askPrice),
+      'hasVat': serializer.toJson<bool>(hasVat),
+      'vatMode': serializer.toJson<String>(vatMode),
+      'vatCents': serializer.toJson<int>(vatCents),
       'lowStockAtMilli': serializer.toJson<int?>(lowStockAtMilli),
       'isActive': serializer.toJson<bool>(isActive),
       'kindChangedAtMs': serializer.toJson<int?>(kindChangedAtMs),
@@ -549,6 +637,9 @@ class Product extends DataClass implements Insertable<Product> {
     int? costPriceCents,
     int? sellPriceCents,
     bool? askPrice,
+    bool? hasVat,
+    String? vatMode,
+    int? vatCents,
     Value<int?> lowStockAtMilli = const Value.absent(),
     bool? isActive,
     Value<int?> kindChangedAtMs = const Value.absent(),
@@ -567,6 +658,9 @@ class Product extends DataClass implements Insertable<Product> {
     costPriceCents: costPriceCents ?? this.costPriceCents,
     sellPriceCents: sellPriceCents ?? this.sellPriceCents,
     askPrice: askPrice ?? this.askPrice,
+    hasVat: hasVat ?? this.hasVat,
+    vatMode: vatMode ?? this.vatMode,
+    vatCents: vatCents ?? this.vatCents,
     lowStockAtMilli: lowStockAtMilli.present
         ? lowStockAtMilli.value
         : this.lowStockAtMilli,
@@ -595,6 +689,9 @@ class Product extends DataClass implements Insertable<Product> {
           ? data.sellPriceCents.value
           : this.sellPriceCents,
       askPrice: data.askPrice.present ? data.askPrice.value : this.askPrice,
+      hasVat: data.hasVat.present ? data.hasVat.value : this.hasVat,
+      vatMode: data.vatMode.present ? data.vatMode.value : this.vatMode,
+      vatCents: data.vatCents.present ? data.vatCents.value : this.vatCents,
       lowStockAtMilli: data.lowStockAtMilli.present
           ? data.lowStockAtMilli.value
           : this.lowStockAtMilli,
@@ -624,6 +721,9 @@ class Product extends DataClass implements Insertable<Product> {
           ..write('costPriceCents: $costPriceCents, ')
           ..write('sellPriceCents: $sellPriceCents, ')
           ..write('askPrice: $askPrice, ')
+          ..write('hasVat: $hasVat, ')
+          ..write('vatMode: $vatMode, ')
+          ..write('vatCents: $vatCents, ')
           ..write('lowStockAtMilli: $lowStockAtMilli, ')
           ..write('isActive: $isActive, ')
           ..write('kindChangedAtMs: $kindChangedAtMs, ')
@@ -645,6 +745,9 @@ class Product extends DataClass implements Insertable<Product> {
     costPriceCents,
     sellPriceCents,
     askPrice,
+    hasVat,
+    vatMode,
+    vatCents,
     lowStockAtMilli,
     isActive,
     kindChangedAtMs,
@@ -665,6 +768,9 @@ class Product extends DataClass implements Insertable<Product> {
           other.costPriceCents == this.costPriceCents &&
           other.sellPriceCents == this.sellPriceCents &&
           other.askPrice == this.askPrice &&
+          other.hasVat == this.hasVat &&
+          other.vatMode == this.vatMode &&
+          other.vatCents == this.vatCents &&
           other.lowStockAtMilli == this.lowStockAtMilli &&
           other.isActive == this.isActive &&
           other.kindChangedAtMs == this.kindChangedAtMs &&
@@ -683,6 +789,9 @@ class ProductsCompanion extends UpdateCompanion<Product> {
   final Value<int> costPriceCents;
   final Value<int> sellPriceCents;
   final Value<bool> askPrice;
+  final Value<bool> hasVat;
+  final Value<String> vatMode;
+  final Value<int> vatCents;
   final Value<int?> lowStockAtMilli;
   final Value<bool> isActive;
   final Value<int?> kindChangedAtMs;
@@ -700,6 +809,9 @@ class ProductsCompanion extends UpdateCompanion<Product> {
     this.costPriceCents = const Value.absent(),
     this.sellPriceCents = const Value.absent(),
     this.askPrice = const Value.absent(),
+    this.hasVat = const Value.absent(),
+    this.vatMode = const Value.absent(),
+    this.vatCents = const Value.absent(),
     this.lowStockAtMilli = const Value.absent(),
     this.isActive = const Value.absent(),
     this.kindChangedAtMs = const Value.absent(),
@@ -718,6 +830,9 @@ class ProductsCompanion extends UpdateCompanion<Product> {
     this.costPriceCents = const Value.absent(),
     this.sellPriceCents = const Value.absent(),
     this.askPrice = const Value.absent(),
+    this.hasVat = const Value.absent(),
+    this.vatMode = const Value.absent(),
+    this.vatCents = const Value.absent(),
     this.lowStockAtMilli = const Value.absent(),
     this.isActive = const Value.absent(),
     this.kindChangedAtMs = const Value.absent(),
@@ -738,6 +853,9 @@ class ProductsCompanion extends UpdateCompanion<Product> {
     Expression<int>? costPriceCents,
     Expression<int>? sellPriceCents,
     Expression<bool>? askPrice,
+    Expression<bool>? hasVat,
+    Expression<String>? vatMode,
+    Expression<int>? vatCents,
     Expression<int>? lowStockAtMilli,
     Expression<bool>? isActive,
     Expression<int>? kindChangedAtMs,
@@ -756,6 +874,9 @@ class ProductsCompanion extends UpdateCompanion<Product> {
       if (costPriceCents != null) 'cost_price_cents': costPriceCents,
       if (sellPriceCents != null) 'sell_price_cents': sellPriceCents,
       if (askPrice != null) 'ask_price': askPrice,
+      if (hasVat != null) 'has_vat': hasVat,
+      if (vatMode != null) 'vat_mode': vatMode,
+      if (vatCents != null) 'vat_cents': vatCents,
       if (lowStockAtMilli != null) 'low_stock_at_milli': lowStockAtMilli,
       if (isActive != null) 'is_active': isActive,
       if (kindChangedAtMs != null) 'kind_changed_at_ms': kindChangedAtMs,
@@ -776,6 +897,9 @@ class ProductsCompanion extends UpdateCompanion<Product> {
     Value<int>? costPriceCents,
     Value<int>? sellPriceCents,
     Value<bool>? askPrice,
+    Value<bool>? hasVat,
+    Value<String>? vatMode,
+    Value<int>? vatCents,
     Value<int?>? lowStockAtMilli,
     Value<bool>? isActive,
     Value<int?>? kindChangedAtMs,
@@ -794,6 +918,9 @@ class ProductsCompanion extends UpdateCompanion<Product> {
       costPriceCents: costPriceCents ?? this.costPriceCents,
       sellPriceCents: sellPriceCents ?? this.sellPriceCents,
       askPrice: askPrice ?? this.askPrice,
+      hasVat: hasVat ?? this.hasVat,
+      vatMode: vatMode ?? this.vatMode,
+      vatCents: vatCents ?? this.vatCents,
       lowStockAtMilli: lowStockAtMilli ?? this.lowStockAtMilli,
       isActive: isActive ?? this.isActive,
       kindChangedAtMs: kindChangedAtMs ?? this.kindChangedAtMs,
@@ -836,6 +963,15 @@ class ProductsCompanion extends UpdateCompanion<Product> {
     if (askPrice.present) {
       map['ask_price'] = Variable<bool>(askPrice.value);
     }
+    if (hasVat.present) {
+      map['has_vat'] = Variable<bool>(hasVat.value);
+    }
+    if (vatMode.present) {
+      map['vat_mode'] = Variable<String>(vatMode.value);
+    }
+    if (vatCents.present) {
+      map['vat_cents'] = Variable<int>(vatCents.value);
+    }
     if (lowStockAtMilli.present) {
       map['low_stock_at_milli'] = Variable<int>(lowStockAtMilli.value);
     }
@@ -870,6 +1006,9 @@ class ProductsCompanion extends UpdateCompanion<Product> {
           ..write('costPriceCents: $costPriceCents, ')
           ..write('sellPriceCents: $sellPriceCents, ')
           ..write('askPrice: $askPrice, ')
+          ..write('hasVat: $hasVat, ')
+          ..write('vatMode: $vatMode, ')
+          ..write('vatCents: $vatCents, ')
           ..write('lowStockAtMilli: $lowStockAtMilli, ')
           ..write('isActive: $isActive, ')
           ..write('kindChangedAtMs: $kindChangedAtMs, ')
@@ -1260,6 +1399,18 @@ class $MovementsTable extends Movements
     requiredDuringInsert: false,
     defaultValue: const Constant(0),
   );
+  static const VerificationMeta _vatCentsMeta = const VerificationMeta(
+    'vatCents',
+  );
+  @override
+  late final GeneratedColumn<int> vatCents = GeneratedColumn<int>(
+    'vat_cents',
+    aliasedName,
+    false,
+    type: DriftSqlType.int,
+    requiredDuringInsert: false,
+    defaultValue: const Constant(0),
+  );
   static const VerificationMeta _tracksStockMeta = const VerificationMeta(
     'tracksStock',
   );
@@ -1306,6 +1457,7 @@ class $MovementsTable extends Movements
     type,
     qtyMilli,
     unitPriceCents,
+    vatCents,
     tracksStock,
     note,
     createdAtMs,
@@ -1387,6 +1539,12 @@ class $MovementsTable extends Movements
         ),
       );
     }
+    if (data.containsKey('vat_cents')) {
+      context.handle(
+        _vatCentsMeta,
+        vatCents.isAcceptableOrUnknown(data['vat_cents']!, _vatCentsMeta),
+      );
+    }
     if (data.containsKey('tracks_stock')) {
       context.handle(
         _tracksStockMeta,
@@ -1458,6 +1616,10 @@ class $MovementsTable extends Movements
         DriftSqlType.int,
         data['${effectivePrefix}unit_price_cents'],
       )!,
+      vatCents: attachedDatabase.typeMapping.read(
+        DriftSqlType.int,
+        data['${effectivePrefix}vat_cents'],
+      )!,
       tracksStock: attachedDatabase.typeMapping.read(
         DriftSqlType.bool,
         data['${effectivePrefix}tracks_stock'],
@@ -1489,6 +1651,7 @@ class Movement extends DataClass implements Insertable<Movement> {
   final String type;
   final int qtyMilli;
   final int unitPriceCents;
+  final int vatCents;
   final bool tracksStock;
   final String? note;
   final int createdAtMs;
@@ -1502,6 +1665,7 @@ class Movement extends DataClass implements Insertable<Movement> {
     required this.type,
     required this.qtyMilli,
     required this.unitPriceCents,
+    required this.vatCents,
     required this.tracksStock,
     this.note,
     required this.createdAtMs,
@@ -1526,6 +1690,7 @@ class Movement extends DataClass implements Insertable<Movement> {
     map['type'] = Variable<String>(type);
     map['qty_milli'] = Variable<int>(qtyMilli);
     map['unit_price_cents'] = Variable<int>(unitPriceCents);
+    map['vat_cents'] = Variable<int>(vatCents);
     map['tracks_stock'] = Variable<bool>(tracksStock);
     if (!nullToAbsent || note != null) {
       map['note'] = Variable<String>(note);
@@ -1553,6 +1718,7 @@ class Movement extends DataClass implements Insertable<Movement> {
       type: Value(type),
       qtyMilli: Value(qtyMilli),
       unitPriceCents: Value(unitPriceCents),
+      vatCents: Value(vatCents),
       tracksStock: Value(tracksStock),
       note: note == null && nullToAbsent ? const Value.absent() : Value(note),
       createdAtMs: Value(createdAtMs),
@@ -1574,6 +1740,7 @@ class Movement extends DataClass implements Insertable<Movement> {
       type: serializer.fromJson<String>(json['type']),
       qtyMilli: serializer.fromJson<int>(json['qtyMilli']),
       unitPriceCents: serializer.fromJson<int>(json['unitPriceCents']),
+      vatCents: serializer.fromJson<int>(json['vatCents']),
       tracksStock: serializer.fromJson<bool>(json['tracksStock']),
       note: serializer.fromJson<String?>(json['note']),
       createdAtMs: serializer.fromJson<int>(json['createdAtMs']),
@@ -1592,6 +1759,7 @@ class Movement extends DataClass implements Insertable<Movement> {
       'type': serializer.toJson<String>(type),
       'qtyMilli': serializer.toJson<int>(qtyMilli),
       'unitPriceCents': serializer.toJson<int>(unitPriceCents),
+      'vatCents': serializer.toJson<int>(vatCents),
       'tracksStock': serializer.toJson<bool>(tracksStock),
       'note': serializer.toJson<String?>(note),
       'createdAtMs': serializer.toJson<int>(createdAtMs),
@@ -1608,6 +1776,7 @@ class Movement extends DataClass implements Insertable<Movement> {
     String? type,
     int? qtyMilli,
     int? unitPriceCents,
+    int? vatCents,
     bool? tracksStock,
     Value<String?> note = const Value.absent(),
     int? createdAtMs,
@@ -1623,6 +1792,7 @@ class Movement extends DataClass implements Insertable<Movement> {
     type: type ?? this.type,
     qtyMilli: qtyMilli ?? this.qtyMilli,
     unitPriceCents: unitPriceCents ?? this.unitPriceCents,
+    vatCents: vatCents ?? this.vatCents,
     tracksStock: tracksStock ?? this.tracksStock,
     note: note.present ? note.value : this.note,
     createdAtMs: createdAtMs ?? this.createdAtMs,
@@ -1646,6 +1816,7 @@ class Movement extends DataClass implements Insertable<Movement> {
       unitPriceCents: data.unitPriceCents.present
           ? data.unitPriceCents.value
           : this.unitPriceCents,
+      vatCents: data.vatCents.present ? data.vatCents.value : this.vatCents,
       tracksStock: data.tracksStock.present
           ? data.tracksStock.value
           : this.tracksStock,
@@ -1668,6 +1839,7 @@ class Movement extends DataClass implements Insertable<Movement> {
           ..write('type: $type, ')
           ..write('qtyMilli: $qtyMilli, ')
           ..write('unitPriceCents: $unitPriceCents, ')
+          ..write('vatCents: $vatCents, ')
           ..write('tracksStock: $tracksStock, ')
           ..write('note: $note, ')
           ..write('createdAtMs: $createdAtMs')
@@ -1686,6 +1858,7 @@ class Movement extends DataClass implements Insertable<Movement> {
     type,
     qtyMilli,
     unitPriceCents,
+    vatCents,
     tracksStock,
     note,
     createdAtMs,
@@ -1703,6 +1876,7 @@ class Movement extends DataClass implements Insertable<Movement> {
           other.type == this.type &&
           other.qtyMilli == this.qtyMilli &&
           other.unitPriceCents == this.unitPriceCents &&
+          other.vatCents == this.vatCents &&
           other.tracksStock == this.tracksStock &&
           other.note == this.note &&
           other.createdAtMs == this.createdAtMs);
@@ -1718,6 +1892,7 @@ class MovementsCompanion extends UpdateCompanion<Movement> {
   final Value<String> type;
   final Value<int> qtyMilli;
   final Value<int> unitPriceCents;
+  final Value<int> vatCents;
   final Value<bool> tracksStock;
   final Value<String?> note;
   final Value<int> createdAtMs;
@@ -1732,6 +1907,7 @@ class MovementsCompanion extends UpdateCompanion<Movement> {
     this.type = const Value.absent(),
     this.qtyMilli = const Value.absent(),
     this.unitPriceCents = const Value.absent(),
+    this.vatCents = const Value.absent(),
     this.tracksStock = const Value.absent(),
     this.note = const Value.absent(),
     this.createdAtMs = const Value.absent(),
@@ -1747,6 +1923,7 @@ class MovementsCompanion extends UpdateCompanion<Movement> {
     required String type,
     required int qtyMilli,
     this.unitPriceCents = const Value.absent(),
+    this.vatCents = const Value.absent(),
     this.tracksStock = const Value.absent(),
     this.note = const Value.absent(),
     required int createdAtMs,
@@ -1766,6 +1943,7 @@ class MovementsCompanion extends UpdateCompanion<Movement> {
     Expression<String>? type,
     Expression<int>? qtyMilli,
     Expression<int>? unitPriceCents,
+    Expression<int>? vatCents,
     Expression<bool>? tracksStock,
     Expression<String>? note,
     Expression<int>? createdAtMs,
@@ -1781,6 +1959,7 @@ class MovementsCompanion extends UpdateCompanion<Movement> {
       if (type != null) 'type': type,
       if (qtyMilli != null) 'qty_milli': qtyMilli,
       if (unitPriceCents != null) 'unit_price_cents': unitPriceCents,
+      if (vatCents != null) 'vat_cents': vatCents,
       if (tracksStock != null) 'tracks_stock': tracksStock,
       if (note != null) 'note': note,
       if (createdAtMs != null) 'created_at_ms': createdAtMs,
@@ -1798,6 +1977,7 @@ class MovementsCompanion extends UpdateCompanion<Movement> {
     Value<String>? type,
     Value<int>? qtyMilli,
     Value<int>? unitPriceCents,
+    Value<int>? vatCents,
     Value<bool>? tracksStock,
     Value<String?>? note,
     Value<int>? createdAtMs,
@@ -1813,6 +1993,7 @@ class MovementsCompanion extends UpdateCompanion<Movement> {
       type: type ?? this.type,
       qtyMilli: qtyMilli ?? this.qtyMilli,
       unitPriceCents: unitPriceCents ?? this.unitPriceCents,
+      vatCents: vatCents ?? this.vatCents,
       tracksStock: tracksStock ?? this.tracksStock,
       note: note ?? this.note,
       createdAtMs: createdAtMs ?? this.createdAtMs,
@@ -1850,6 +2031,9 @@ class MovementsCompanion extends UpdateCompanion<Movement> {
     if (unitPriceCents.present) {
       map['unit_price_cents'] = Variable<int>(unitPriceCents.value);
     }
+    if (vatCents.present) {
+      map['vat_cents'] = Variable<int>(vatCents.value);
+    }
     if (tracksStock.present) {
       map['tracks_stock'] = Variable<bool>(tracksStock.value);
     }
@@ -1877,6 +2061,7 @@ class MovementsCompanion extends UpdateCompanion<Movement> {
           ..write('type: $type, ')
           ..write('qtyMilli: $qtyMilli, ')
           ..write('unitPriceCents: $unitPriceCents, ')
+          ..write('vatCents: $vatCents, ')
           ..write('tracksStock: $tracksStock, ')
           ..write('note: $note, ')
           ..write('createdAtMs: $createdAtMs, ')
@@ -5521,6 +5706,9 @@ typedef $$ProductsTableCreateCompanionBuilder =
       Value<int> costPriceCents,
       Value<int> sellPriceCents,
       Value<bool> askPrice,
+      Value<bool> hasVat,
+      Value<String> vatMode,
+      Value<int> vatCents,
       Value<int?> lowStockAtMilli,
       Value<bool> isActive,
       Value<int?> kindChangedAtMs,
@@ -5540,6 +5728,9 @@ typedef $$ProductsTableUpdateCompanionBuilder =
       Value<int> costPriceCents,
       Value<int> sellPriceCents,
       Value<bool> askPrice,
+      Value<bool> hasVat,
+      Value<String> vatMode,
+      Value<int> vatCents,
       Value<int?> lowStockAtMilli,
       Value<bool> isActive,
       Value<int?> kindChangedAtMs,
@@ -5604,6 +5795,21 @@ class $$ProductsTableFilterComposer
 
   ColumnFilters<bool> get askPrice => $composableBuilder(
     column: $table.askPrice,
+    builder: (column) => ColumnFilters(column),
+  );
+
+  ColumnFilters<bool> get hasVat => $composableBuilder(
+    column: $table.hasVat,
+    builder: (column) => ColumnFilters(column),
+  );
+
+  ColumnFilters<String> get vatMode => $composableBuilder(
+    column: $table.vatMode,
+    builder: (column) => ColumnFilters(column),
+  );
+
+  ColumnFilters<int> get vatCents => $composableBuilder(
+    column: $table.vatCents,
     builder: (column) => ColumnFilters(column),
   );
 
@@ -5692,6 +5898,21 @@ class $$ProductsTableOrderingComposer
     builder: (column) => ColumnOrderings(column),
   );
 
+  ColumnOrderings<bool> get hasVat => $composableBuilder(
+    column: $table.hasVat,
+    builder: (column) => ColumnOrderings(column),
+  );
+
+  ColumnOrderings<String> get vatMode => $composableBuilder(
+    column: $table.vatMode,
+    builder: (column) => ColumnOrderings(column),
+  );
+
+  ColumnOrderings<int> get vatCents => $composableBuilder(
+    column: $table.vatCents,
+    builder: (column) => ColumnOrderings(column),
+  );
+
   ColumnOrderings<int> get lowStockAtMilli => $composableBuilder(
     column: $table.lowStockAtMilli,
     builder: (column) => ColumnOrderings(column),
@@ -5763,6 +5984,15 @@ class $$ProductsTableAnnotationComposer
   GeneratedColumn<bool> get askPrice =>
       $composableBuilder(column: $table.askPrice, builder: (column) => column);
 
+  GeneratedColumn<bool> get hasVat =>
+      $composableBuilder(column: $table.hasVat, builder: (column) => column);
+
+  GeneratedColumn<String> get vatMode =>
+      $composableBuilder(column: $table.vatMode, builder: (column) => column);
+
+  GeneratedColumn<int> get vatCents =>
+      $composableBuilder(column: $table.vatCents, builder: (column) => column);
+
   GeneratedColumn<int> get lowStockAtMilli => $composableBuilder(
     column: $table.lowStockAtMilli,
     builder: (column) => column,
@@ -5825,6 +6055,9 @@ class $$ProductsTableTableManager
                 Value<int> costPriceCents = const Value.absent(),
                 Value<int> sellPriceCents = const Value.absent(),
                 Value<bool> askPrice = const Value.absent(),
+                Value<bool> hasVat = const Value.absent(),
+                Value<String> vatMode = const Value.absent(),
+                Value<int> vatCents = const Value.absent(),
                 Value<int?> lowStockAtMilli = const Value.absent(),
                 Value<bool> isActive = const Value.absent(),
                 Value<int?> kindChangedAtMs = const Value.absent(),
@@ -5842,6 +6075,9 @@ class $$ProductsTableTableManager
                 costPriceCents: costPriceCents,
                 sellPriceCents: sellPriceCents,
                 askPrice: askPrice,
+                hasVat: hasVat,
+                vatMode: vatMode,
+                vatCents: vatCents,
                 lowStockAtMilli: lowStockAtMilli,
                 isActive: isActive,
                 kindChangedAtMs: kindChangedAtMs,
@@ -5861,6 +6097,9 @@ class $$ProductsTableTableManager
                 Value<int> costPriceCents = const Value.absent(),
                 Value<int> sellPriceCents = const Value.absent(),
                 Value<bool> askPrice = const Value.absent(),
+                Value<bool> hasVat = const Value.absent(),
+                Value<String> vatMode = const Value.absent(),
+                Value<int> vatCents = const Value.absent(),
                 Value<int?> lowStockAtMilli = const Value.absent(),
                 Value<bool> isActive = const Value.absent(),
                 Value<int?> kindChangedAtMs = const Value.absent(),
@@ -5878,6 +6117,9 @@ class $$ProductsTableTableManager
                 costPriceCents: costPriceCents,
                 sellPriceCents: sellPriceCents,
                 askPrice: askPrice,
+                hasVat: hasVat,
+                vatMode: vatMode,
+                vatCents: vatCents,
                 lowStockAtMilli: lowStockAtMilli,
                 isActive: isActive,
                 kindChangedAtMs: kindChangedAtMs,
@@ -6088,6 +6330,7 @@ typedef $$MovementsTableCreateCompanionBuilder =
       required String type,
       required int qtyMilli,
       Value<int> unitPriceCents,
+      Value<int> vatCents,
       Value<bool> tracksStock,
       Value<String?> note,
       required int createdAtMs,
@@ -6104,6 +6347,7 @@ typedef $$MovementsTableUpdateCompanionBuilder =
       Value<String> type,
       Value<int> qtyMilli,
       Value<int> unitPriceCents,
+      Value<int> vatCents,
       Value<bool> tracksStock,
       Value<String?> note,
       Value<int> createdAtMs,
@@ -6161,6 +6405,11 @@ class $$MovementsTableFilterComposer
 
   ColumnFilters<int> get unitPriceCents => $composableBuilder(
     column: $table.unitPriceCents,
+    builder: (column) => ColumnFilters(column),
+  );
+
+  ColumnFilters<int> get vatCents => $composableBuilder(
+    column: $table.vatCents,
     builder: (column) => ColumnFilters(column),
   );
 
@@ -6234,6 +6483,11 @@ class $$MovementsTableOrderingComposer
     builder: (column) => ColumnOrderings(column),
   );
 
+  ColumnOrderings<int> get vatCents => $composableBuilder(
+    column: $table.vatCents,
+    builder: (column) => ColumnOrderings(column),
+  );
+
   ColumnOrderings<bool> get tracksStock => $composableBuilder(
     column: $table.tracksStock,
     builder: (column) => ColumnOrderings(column),
@@ -6294,6 +6548,9 @@ class $$MovementsTableAnnotationComposer
     builder: (column) => column,
   );
 
+  GeneratedColumn<int> get vatCents =>
+      $composableBuilder(column: $table.vatCents, builder: (column) => column);
+
   GeneratedColumn<bool> get tracksStock => $composableBuilder(
     column: $table.tracksStock,
     builder: (column) => column,
@@ -6345,6 +6602,7 @@ class $$MovementsTableTableManager
                 Value<String> type = const Value.absent(),
                 Value<int> qtyMilli = const Value.absent(),
                 Value<int> unitPriceCents = const Value.absent(),
+                Value<int> vatCents = const Value.absent(),
                 Value<bool> tracksStock = const Value.absent(),
                 Value<String?> note = const Value.absent(),
                 Value<int> createdAtMs = const Value.absent(),
@@ -6359,6 +6617,7 @@ class $$MovementsTableTableManager
                 type: type,
                 qtyMilli: qtyMilli,
                 unitPriceCents: unitPriceCents,
+                vatCents: vatCents,
                 tracksStock: tracksStock,
                 note: note,
                 createdAtMs: createdAtMs,
@@ -6375,6 +6634,7 @@ class $$MovementsTableTableManager
                 required String type,
                 required int qtyMilli,
                 Value<int> unitPriceCents = const Value.absent(),
+                Value<int> vatCents = const Value.absent(),
                 Value<bool> tracksStock = const Value.absent(),
                 Value<String?> note = const Value.absent(),
                 required int createdAtMs,
@@ -6389,6 +6649,7 @@ class $$MovementsTableTableManager
                 type: type,
                 qtyMilli: qtyMilli,
                 unitPriceCents: unitPriceCents,
+                vatCents: vatCents,
                 tracksStock: tracksStock,
                 note: note,
                 createdAtMs: createdAtMs,

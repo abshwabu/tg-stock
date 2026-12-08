@@ -567,6 +567,9 @@ class SyncEngine {
           : (data['tracks_stock'] == true ||
                 data['tracks_stock'] == 1 ||
                 data['tracks_stock'] == '1');
+      final movVatCents = data['vat_cents'] is int
+          ? data['vat_cents'] as int
+          : int.tryParse(data['vat_cents']?.toString() ?? '0') ?? 0;
 
       final movement = Movement(
         id: movId,
@@ -574,6 +577,7 @@ class SyncEngine {
         type: type,
         qtyMilli: qtyMilli,
         unitPriceCents: unitPrice,
+        vatCents: movVatCents,
         tracksStock: tracksStock,
         note: note,
         createdAtMs: createdAt,
@@ -835,6 +839,17 @@ class SyncEngine {
           data['ask_price'] == true ||
           data['ask_price'] == 1 ||
           data['ask_price'] == '1';
+      final hasVat =
+          data['has_vat'] == true ||
+          data['has_vat'] == 1 ||
+          data['has_vat'] == '1';
+      final vatModeRaw = data['vat_mode']?.toString();
+      final vatMode = (vatModeRaw == 'with_vat' || vatModeRaw == 'before_vat')
+          ? vatModeRaw!
+          : (existing?.vatMode ?? 'before_vat');
+      final prodVatCents = data['vat_cents'] is int
+          ? data['vat_cents'] as int
+          : int.tryParse(data['vat_cents']?.toString() ?? '0') ?? 0;
       final kindChangedAt = data['kind_changed_at'] is int
           ? data['kind_changed_at'] as int
           : (data['kind_changed_at'] != null
@@ -866,6 +881,9 @@ class SyncEngine {
         costPriceCents: costPrice,
         sellPriceCents: sellPrice,
         askPrice: askPrice,
+        hasVat: hasVat,
+        vatMode: vatMode,
+        vatCents: hasVat ? prodVatCents : 0,
         kindChangedAtMs: kindChangedAt ?? existing?.kindChangedAtMs,
         lowStockAtMilli: lowStockMilli,
         isActive: isActive,

@@ -96,12 +96,20 @@ class SettingsHandler
                 ? '📅 Calendar: [ 🇪🇹 Ethiopian ]'
                 : '📅 Calendar: [ 🌐 Gregorian ]';
 
+            $toggleVatLabel = (($shop?->vat_enabled ?? true))
+                ? '🧾 VAT (15%): [ Enabled ✅ ]'
+                : '🧾 VAT (15%): [ Disabled ❌ ]';
+
             $rows[] = [
                 ['text' => $toggleNegLabel, 'callback_data' => 'settings:toggle:neg_stock'],
             ];
 
             $rows[] = [
                 ['text' => $toggleCalLabel, 'callback_data' => 'settings:toggle:calendar'],
+            ];
+
+            $rows[] = [
+                ['text' => $toggleVatLabel, 'callback_data' => 'settings:toggle:vat'],
             ];
 
             $rows[] = [
@@ -442,6 +450,43 @@ class SettingsHandler
     }
 
     /**
+     * Toggle vat_enabled setting (Owner only).
+     */
+    public function handleToggleVat(string $callbackQueryId, int|string $chatId, int $messageId, ?User $user): void
+    {
+        $locale = $user?->language ?? 'am';
+        app()->setLocale($locale);
+
+        if ($user?->role !== 'owner') {
+            $this->telegram->answerCallbackQuery($callbackQueryId, __('permission_denied'), showAlert: true);
+            return;
+        }
+
+        $shop = $user?->shop_id ? Shop::find($user->shop_id) : null;
+        if ($shop === null) {
+            $this->telegram->answerCallbackQuery($callbackQueryId);
+            return;
+        }
+
+        $shop->vat_enabled = !($shop->vat_enabled ?? true);
+        $shop->save();
+
+        ActivityLogger::log(
+            (string) $shop->id,
+            $user->id,
+            'settings.change',
+            "Toggled vat_enabled to " . ($shop->vat_enabled ? 'enabled' : 'disabled')
+        );
+
+        $this->telegram->answerCallbackQuery(
+            $callbackQueryId,
+            $shop->vat_enabled ? 'VAT enabled' : 'VAT disabled'
+        );
+
+        $this->refreshSettingsMessage($chatId, $messageId, $shop, $user, $locale);
+    }
+
+    /**
      * Toggle use_ethiopian_calendar setting (Owner only).
      */
     public function handleToggleCalendar(string $callbackQueryId, int|string $chatId, int $messageId, ?User $user): void
@@ -505,6 +550,10 @@ class SettingsHandler
             ? '📅 Calendar: [ 🇪🇹 Ethiopian ]'
             : '📅 Calendar: [ 🌐 Gregorian ]';
 
+        $toggleVatLabel = (($shop->vat_enabled ?? true))
+            ? '🧾 VAT (15%): [ Enabled ✅ ]'
+            : '🧾 VAT (15%): [ Disabled ❌ ]';
+
         $rows = [
             [
                 ['text' => '🇪🇹 አማርኛ', 'callback_data' => 'lang:set:am'],
@@ -519,6 +568,9 @@ class SettingsHandler
             ],
             [
                 ['text' => $toggleCalLabel, 'callback_data' => 'settings:toggle:calendar'],
+            ],
+            [
+                ['text' => $toggleVatLabel, 'callback_data' => 'settings:toggle:vat'],
             ],
             [
                 ['text' => '👥 ' . ($locale === 'en' ? 'Manage Team & Staff' : ($locale === 'om' ? 'Garee fi Hojjettoota Bulchuu' : 'የቡድን እና ሠራተኞች አስተዳደር')), 'callback_data' => 'team:menu:0'],

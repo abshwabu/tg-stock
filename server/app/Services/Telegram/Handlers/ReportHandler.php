@@ -218,6 +218,7 @@ class ReportHandler
         $distinctSalesCount = $salesRows->pluck('sale_id')->filter()->unique()->count();
         $salesCount = $totals['sales_count'] ?? ($distinctSalesCount > 0 ? $distinctSalesCount : $salesRows->count());
         $totalRevenueCents = 0;
+        $totalVatCents = 0;
         $totalCostCents = 0;
         $itemsWithCost = 0;
         $canSeeCost = $this->permissionService->can($user, 'cost.view');
@@ -226,6 +227,7 @@ class ReportHandler
             $qtySold = abs($s->qty_milli) / 1000;
             $saleRevenue = (int) round($qtySold * $s->unit_price_cents);
             $totalRevenueCents += $saleRevenue;
+            $totalVatCents += (int) ($s->vat_cents ?? 0);
 
             if ($canSeeCost) {
                 $prod = Product::withoutGlobalScope(ShopScope::class)->find($s->product_id);
@@ -280,7 +282,7 @@ class ReportHandler
                 $num = $idx + 1;
                 $qty = LedgerService::formatQty((int) $ti->total_qty);
                 $rev = EthiopicCalendar::formatMoney((int) $ti->total_revenue);
-                $topText .= "  {$num}. {$p->name} — {$qty} {$p->unit} ({$rev})\n";
+                $topText .= "  {$num}. {$p->displayName()} — {$qty} {$p->unit} ({$rev})\n";
             }
         }
 
@@ -297,10 +299,18 @@ class ReportHandler
             ? "\n📍 " . ($locale === 'en' ? "Location: <b>{$locationName}</b>" : "ቦታ: <b>{$locationName}</b>")
             : "\n📍 " . ($locale === 'en' ? "Location: <b>All Locations</b>" : "ቦታ: <b>ሁሉም ቦታዎች</b>");
 
+        $vatLineEn = $totalVatCents > 0
+            ? "🧾 VAT Collected (15%): <b>" . EthiopicCalendar::formatMoney($totalVatCents) . "</b>\n"
+            : "";
+        $vatLineAm = $totalVatCents > 0
+            ? "🧾 የተሰበሰበ ቫት (15%): <b>" . EthiopicCalendar::formatMoney($totalVatCents) . "</b>\n"
+            : "";
+
         if ($locale === 'en') {
             $text = "📊 <b>Sales Report: {$label}</b>\n"
                 . "🏪 {$shop->name}{$locHeader}\n\n"
                 . "💰 Revenue: <b>{$revenueFormatted}</b>\n"
+                . $vatLineEn
                 . "🧾 Sales Count: <b>{$salesCount} transactions</b>\n"
                 . "📈 Estimated Profit: <b>{$profitText}</b>\n\n"
                 . "🏆 <b>Top Items:</b>\n{$topText}";
@@ -308,6 +318,7 @@ class ReportHandler
             $text = "📊 <b>የሽያጭ ሪፖርት: {$label}</b>\n"
                 . "🏪 {$shop->name}{$locHeader}\n\n"
                 . "💰 የሽያጭ ገቢ: <b>{$revenueFormatted}</b>\n"
+                . $vatLineAm
                 . "🧾 የሽያጭ ብዛት: <b>{$salesCount} ግብይቶች</b>\n"
                 . "📈 የተጣራ ትርፍ (ግምት): <b>{$profitText}</b>\n\n"
                 . "🏆 <b>ተመራጭ ዕቃዎች:</b>\n{$topText}";

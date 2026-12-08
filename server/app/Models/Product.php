@@ -30,6 +30,9 @@ class Product extends Model
         'cost_price_cents',
         'sell_price_cents',
         'ask_price',
+        'has_vat',
+        'vat_mode',
+        'vat_cents',
         'materials',
         'low_stock_at_milli',
         'is_active',
@@ -44,6 +47,9 @@ class Product extends Model
         'cost_price_cents' => 'integer',
         'sell_price_cents' => 'integer',
         'ask_price' => 'boolean',
+        'has_vat' => 'boolean',
+        'vat_mode' => 'string',
+        'vat_cents' => 'integer',
         'materials' => 'array',
         'low_stock_at_milli' => 'integer',
         'is_active' => 'boolean',
@@ -75,6 +81,28 @@ class Product extends Model
     {
         $variant = trim((string) ($this->variant ?? ''));
         return $variant !== '' ? "{$this->name} ({$variant})" : (string) $this->name;
+    }
+
+    /**
+     * Calculate 15% VAT cents when price is entered before VAT.
+     */
+    public static function calculateVatFromBeforePrice(int $beforeVatCents): int
+    {
+        if ($beforeVatCents <= 0) {
+            return 0;
+        }
+        return (int) round(($beforeVatCents * 15) / 100, 0, PHP_ROUND_HALF_UP);
+    }
+
+    /**
+     * Extract 15% VAT cents when price is entered inclusive of VAT.
+     */
+    public static function calculateVatFromInclusivePrice(int $withVatCents): int
+    {
+        if ($withVatCents <= 0) {
+            return 0;
+        }
+        return (int) round(($withVatCents * 15) / 115, 0, PHP_ROUND_HALF_UP);
     }
 
     protected static function booted(): void

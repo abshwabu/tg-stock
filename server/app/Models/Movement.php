@@ -32,6 +32,7 @@ class Movement extends Model
         'source_movement_id',
         'qty_milli',
         'unit_price_cents',
+        'vat_cents',
         'note',
         'created_at_ms',
         'server_seq',
@@ -42,6 +43,7 @@ class Movement extends Model
         'source_movement_id' => 'string',
         'qty_milli' => 'integer',
         'unit_price_cents' => 'integer',
+        'vat_cents' => 'integer',
         'created_at_ms' => 'integer',
         'server_seq' => 'integer',
     ];

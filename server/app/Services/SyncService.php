@@ -1111,7 +1111,7 @@ class SyncService
         }
 
         // Strict data field check
-        $allowedFields = ['id', 'product_id', 'location_id', 'transfer_id', 'sale_id', 'type', 'qty', 'unit_price_cents', 'note', 'created_at', 'tracks_stock', 'source_movement_id'];
+        $allowedFields = ['id', 'product_id', 'location_id', 'transfer_id', 'sale_id', 'type', 'qty', 'unit_price_cents', 'vat_cents', 'note', 'created_at', 'tracks_stock', 'source_movement_id'];
         $unknown = array_diff(array_keys($data), $allowedFields);
         if (!empty($unknown)) {
             $rejected[] = ['id' => $id, 'reason' => 'Unknown field(s) in movement data: ' . implode(', ', $unknown)];
@@ -1298,6 +1298,7 @@ class SyncService
             'tracks_stock' => $tracksStock,
             'qty_milli' => $qtyMilli,
             'unit_price_cents' => isset($data['unit_price_cents']) ? (int) $data['unit_price_cents'] : 0,
+            'vat_cents' => isset($data['vat_cents']) ? (int) $data['vat_cents'] : 0,
             'note' => isset($data['note']) ? (string) $data['note'] : null,
             'created_at_ms' => $createdMs,
         ]);
@@ -1329,7 +1330,7 @@ class SyncService
         $allowedFields = [
             'id', 'name', 'variant', 'variant_group_id', 'sku', 'unit', 'cost_price_cents', 'sell_price_cents',
             'low_stock_at', 'is_active', 'updated_at',
-            'kind', 'ask_price', 'materials', 'kind_changed_at',
+            'kind', 'ask_price', 'has_vat', 'vat_mode', 'vat_cents', 'materials', 'kind_changed_at',
         ];
         $unknown = array_diff(array_keys($data), $allowedFields);
         if (!empty($unknown)) {
@@ -1527,6 +1528,17 @@ class SyncService
             if (array_key_exists('ask_price', $data)) {
                 $existing->ask_price = (bool) $data['ask_price'];
             }
+            if (array_key_exists('has_vat', $data)) {
+                $existing->has_vat = (bool) $data['has_vat'];
+            }
+            if (array_key_exists('vat_mode', $data)) {
+                $existing->vat_mode = in_array($data['vat_mode'], ['before_vat', 'with_vat'], true)
+                    ? $data['vat_mode']
+                    : 'before_vat';
+            }
+            if (array_key_exists('vat_cents', $data)) {
+                $existing->vat_cents = max(0, (int) $data['vat_cents']);
+            }
             if (array_key_exists('materials', $data)) {
                 $existing->materials = $parsedMaterials;
             }
@@ -1575,6 +1587,9 @@ class SyncService
             'cost_price_cents' => $costPrice,
             'sell_price_cents' => $sellPrice,
             'ask_price' => isset($data['ask_price']) ? (bool) $data['ask_price'] : false,
+            'has_vat' => isset($data['has_vat']) ? (bool) $data['has_vat'] : false,
+            'vat_mode' => isset($data['vat_mode']) && in_array($data['vat_mode'], ['before_vat', 'with_vat'], true) ? $data['vat_mode'] : 'before_vat',
+            'vat_cents' => isset($data['vat_cents']) ? max(0, (int) $data['vat_cents']) : 0,
             'materials' => $parsedMaterials,
             'kind_changed_at_ms' => isset($data['kind_changed_at']) ? (int) $data['kind_changed_at'] : null,
             'low_stock_at_milli' => isset($data['low_stock_at']) ? LedgerService::parseQty((string) $data['low_stock_at']) : null,
@@ -1827,6 +1842,7 @@ class SyncService
                     'tracks_stock' => (bool) ($m->tracks_stock ?? true),
                     'qty' => LedgerService::formatQty($m->qty_milli),
                     'unit_price_cents' => $unitPrice,
+                    'vat_cents' => (int) ($m->vat_cents ?? 0),
                     'note' => $m->note,
                     'created_at' => $m->created_at_ms,
                 ],
@@ -1873,6 +1889,9 @@ class SyncService
                 'cost_price_cents' => $costPrice,
                 'sell_price_cents' => $p->sell_price_cents,
                 'ask_price' => (bool) ($p->ask_price ?? false),
+                'has_vat' => (bool) ($p->has_vat ?? false),
+                'vat_mode' => $p->vat_mode ?? 'before_vat',
+                'vat_cents' => (int) ($p->vat_cents ?? 0),
                 'materials' => $materialsWire,
                 'low_stock_at' => $p->low_stock_at_milli !== null ? LedgerService::formatQty($p->low_stock_at_milli) : null,
                 'is_active' => (bool) $p->is_active,
