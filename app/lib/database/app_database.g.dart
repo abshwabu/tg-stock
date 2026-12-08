@@ -26,6 +26,28 @@ class $ProductsTable extends Products with TableInfo<$ProductsTable, Product> {
     type: DriftSqlType.string,
     requiredDuringInsert: true,
   );
+  static const VerificationMeta _variantMeta = const VerificationMeta(
+    'variant',
+  );
+  @override
+  late final GeneratedColumn<String> variant = GeneratedColumn<String>(
+    'variant',
+    aliasedName,
+    true,
+    type: DriftSqlType.string,
+    requiredDuringInsert: false,
+  );
+  static const VerificationMeta _variantGroupIdMeta = const VerificationMeta(
+    'variantGroupId',
+  );
+  @override
+  late final GeneratedColumn<String> variantGroupId = GeneratedColumn<String>(
+    'variant_group_id',
+    aliasedName,
+    true,
+    type: DriftSqlType.string,
+    requiredDuringInsert: false,
+  );
   static const VerificationMeta _skuMeta = const VerificationMeta('sku');
   @override
   late final GeneratedColumn<String> sku = GeneratedColumn<String>(
@@ -157,6 +179,8 @@ class $ProductsTable extends Products with TableInfo<$ProductsTable, Product> {
   List<GeneratedColumn> get $columns => [
     id,
     name,
+    variant,
+    variantGroupId,
     sku,
     unit,
     kind,
@@ -193,6 +217,21 @@ class $ProductsTable extends Products with TableInfo<$ProductsTable, Product> {
       );
     } else if (isInserting) {
       context.missing(_nameMeta);
+    }
+    if (data.containsKey('variant')) {
+      context.handle(
+        _variantMeta,
+        variant.isAcceptableOrUnknown(data['variant']!, _variantMeta),
+      );
+    }
+    if (data.containsKey('variant_group_id')) {
+      context.handle(
+        _variantGroupIdMeta,
+        variantGroupId.isAcceptableOrUnknown(
+          data['variant_group_id']!,
+          _variantGroupIdMeta,
+        ),
+      );
     }
     if (data.containsKey('sku')) {
       context.handle(
@@ -297,6 +336,14 @@ class $ProductsTable extends Products with TableInfo<$ProductsTable, Product> {
         DriftSqlType.string,
         data['${effectivePrefix}name'],
       )!,
+      variant: attachedDatabase.typeMapping.read(
+        DriftSqlType.string,
+        data['${effectivePrefix}variant'],
+      ),
+      variantGroupId: attachedDatabase.typeMapping.read(
+        DriftSqlType.string,
+        data['${effectivePrefix}variant_group_id'],
+      ),
       sku: attachedDatabase.typeMapping.read(
         DriftSqlType.string,
         data['${effectivePrefix}sku'],
@@ -353,6 +400,8 @@ class $ProductsTable extends Products with TableInfo<$ProductsTable, Product> {
 class Product extends DataClass implements Insertable<Product> {
   final String id;
   final String name;
+  final String? variant;
+  final String? variantGroupId;
   final String? sku;
   final String unit;
   final String kind;
@@ -367,6 +416,8 @@ class Product extends DataClass implements Insertable<Product> {
   const Product({
     required this.id,
     required this.name,
+    this.variant,
+    this.variantGroupId,
     this.sku,
     required this.unit,
     required this.kind,
@@ -384,6 +435,12 @@ class Product extends DataClass implements Insertable<Product> {
     final map = <String, Expression>{};
     map['id'] = Variable<String>(id);
     map['name'] = Variable<String>(name);
+    if (!nullToAbsent || variant != null) {
+      map['variant'] = Variable<String>(variant);
+    }
+    if (!nullToAbsent || variantGroupId != null) {
+      map['variant_group_id'] = Variable<String>(variantGroupId);
+    }
     if (!nullToAbsent || sku != null) {
       map['sku'] = Variable<String>(sku);
     }
@@ -410,6 +467,12 @@ class Product extends DataClass implements Insertable<Product> {
     return ProductsCompanion(
       id: Value(id),
       name: Value(name),
+      variant: variant == null && nullToAbsent
+          ? const Value.absent()
+          : Value(variant),
+      variantGroupId: variantGroupId == null && nullToAbsent
+          ? const Value.absent()
+          : Value(variantGroupId),
       sku: sku == null && nullToAbsent ? const Value.absent() : Value(sku),
       unit: Value(unit),
       kind: Value(kind),
@@ -438,6 +501,8 @@ class Product extends DataClass implements Insertable<Product> {
     return Product(
       id: serializer.fromJson<String>(json['id']),
       name: serializer.fromJson<String>(json['name']),
+      variant: serializer.fromJson<String?>(json['variant']),
+      variantGroupId: serializer.fromJson<String?>(json['variantGroupId']),
       sku: serializer.fromJson<String?>(json['sku']),
       unit: serializer.fromJson<String>(json['unit']),
       kind: serializer.fromJson<String>(json['kind']),
@@ -457,6 +522,8 @@ class Product extends DataClass implements Insertable<Product> {
     return <String, dynamic>{
       'id': serializer.toJson<String>(id),
       'name': serializer.toJson<String>(name),
+      'variant': serializer.toJson<String?>(variant),
+      'variantGroupId': serializer.toJson<String?>(variantGroupId),
       'sku': serializer.toJson<String?>(sku),
       'unit': serializer.toJson<String>(unit),
       'kind': serializer.toJson<String>(kind),
@@ -474,6 +541,8 @@ class Product extends DataClass implements Insertable<Product> {
   Product copyWith({
     String? id,
     String? name,
+    Value<String?> variant = const Value.absent(),
+    Value<String?> variantGroupId = const Value.absent(),
     Value<String?> sku = const Value.absent(),
     String? unit,
     String? kind,
@@ -488,6 +557,10 @@ class Product extends DataClass implements Insertable<Product> {
   }) => Product(
     id: id ?? this.id,
     name: name ?? this.name,
+    variant: variant.present ? variant.value : this.variant,
+    variantGroupId: variantGroupId.present
+        ? variantGroupId.value
+        : this.variantGroupId,
     sku: sku.present ? sku.value : this.sku,
     unit: unit ?? this.unit,
     kind: kind ?? this.kind,
@@ -508,6 +581,10 @@ class Product extends DataClass implements Insertable<Product> {
     return Product(
       id: data.id.present ? data.id.value : this.id,
       name: data.name.present ? data.name.value : this.name,
+      variant: data.variant.present ? data.variant.value : this.variant,
+      variantGroupId: data.variantGroupId.present
+          ? data.variantGroupId.value
+          : this.variantGroupId,
       sku: data.sku.present ? data.sku.value : this.sku,
       unit: data.unit.present ? data.unit.value : this.unit,
       kind: data.kind.present ? data.kind.value : this.kind,
@@ -539,6 +616,8 @@ class Product extends DataClass implements Insertable<Product> {
     return (StringBuffer('Product(')
           ..write('id: $id, ')
           ..write('name: $name, ')
+          ..write('variant: $variant, ')
+          ..write('variantGroupId: $variantGroupId, ')
           ..write('sku: $sku, ')
           ..write('unit: $unit, ')
           ..write('kind: $kind, ')
@@ -558,6 +637,8 @@ class Product extends DataClass implements Insertable<Product> {
   int get hashCode => Object.hash(
     id,
     name,
+    variant,
+    variantGroupId,
     sku,
     unit,
     kind,
@@ -576,6 +657,8 @@ class Product extends DataClass implements Insertable<Product> {
       (other is Product &&
           other.id == this.id &&
           other.name == this.name &&
+          other.variant == this.variant &&
+          other.variantGroupId == this.variantGroupId &&
           other.sku == this.sku &&
           other.unit == this.unit &&
           other.kind == this.kind &&
@@ -592,6 +675,8 @@ class Product extends DataClass implements Insertable<Product> {
 class ProductsCompanion extends UpdateCompanion<Product> {
   final Value<String> id;
   final Value<String> name;
+  final Value<String?> variant;
+  final Value<String?> variantGroupId;
   final Value<String?> sku;
   final Value<String> unit;
   final Value<String> kind;
@@ -607,6 +692,8 @@ class ProductsCompanion extends UpdateCompanion<Product> {
   const ProductsCompanion({
     this.id = const Value.absent(),
     this.name = const Value.absent(),
+    this.variant = const Value.absent(),
+    this.variantGroupId = const Value.absent(),
     this.sku = const Value.absent(),
     this.unit = const Value.absent(),
     this.kind = const Value.absent(),
@@ -623,6 +710,8 @@ class ProductsCompanion extends UpdateCompanion<Product> {
   ProductsCompanion.insert({
     required String id,
     required String name,
+    this.variant = const Value.absent(),
+    this.variantGroupId = const Value.absent(),
     this.sku = const Value.absent(),
     this.unit = const Value.absent(),
     this.kind = const Value.absent(),
@@ -641,6 +730,8 @@ class ProductsCompanion extends UpdateCompanion<Product> {
   static Insertable<Product> custom({
     Expression<String>? id,
     Expression<String>? name,
+    Expression<String>? variant,
+    Expression<String>? variantGroupId,
     Expression<String>? sku,
     Expression<String>? unit,
     Expression<String>? kind,
@@ -657,6 +748,8 @@ class ProductsCompanion extends UpdateCompanion<Product> {
     return RawValuesInsertable({
       if (id != null) 'id': id,
       if (name != null) 'name': name,
+      if (variant != null) 'variant': variant,
+      if (variantGroupId != null) 'variant_group_id': variantGroupId,
       if (sku != null) 'sku': sku,
       if (unit != null) 'unit': unit,
       if (kind != null) 'kind': kind,
@@ -675,6 +768,8 @@ class ProductsCompanion extends UpdateCompanion<Product> {
   ProductsCompanion copyWith({
     Value<String>? id,
     Value<String>? name,
+    Value<String?>? variant,
+    Value<String?>? variantGroupId,
     Value<String?>? sku,
     Value<String>? unit,
     Value<String>? kind,
@@ -691,6 +786,8 @@ class ProductsCompanion extends UpdateCompanion<Product> {
     return ProductsCompanion(
       id: id ?? this.id,
       name: name ?? this.name,
+      variant: variant ?? this.variant,
+      variantGroupId: variantGroupId ?? this.variantGroupId,
       sku: sku ?? this.sku,
       unit: unit ?? this.unit,
       kind: kind ?? this.kind,
@@ -714,6 +811,12 @@ class ProductsCompanion extends UpdateCompanion<Product> {
     }
     if (name.present) {
       map['name'] = Variable<String>(name.value);
+    }
+    if (variant.present) {
+      map['variant'] = Variable<String>(variant.value);
+    }
+    if (variantGroupId.present) {
+      map['variant_group_id'] = Variable<String>(variantGroupId.value);
     }
     if (sku.present) {
       map['sku'] = Variable<String>(sku.value);
@@ -759,6 +862,8 @@ class ProductsCompanion extends UpdateCompanion<Product> {
     return (StringBuffer('ProductsCompanion(')
           ..write('id: $id, ')
           ..write('name: $name, ')
+          ..write('variant: $variant, ')
+          ..write('variantGroupId: $variantGroupId, ')
           ..write('sku: $sku, ')
           ..write('unit: $unit, ')
           ..write('kind: $kind, ')
@@ -5408,6 +5513,8 @@ typedef $$ProductsTableCreateCompanionBuilder =
     ProductsCompanion Function({
       required String id,
       required String name,
+      Value<String?> variant,
+      Value<String?> variantGroupId,
       Value<String?> sku,
       Value<String> unit,
       Value<String> kind,
@@ -5425,6 +5532,8 @@ typedef $$ProductsTableUpdateCompanionBuilder =
     ProductsCompanion Function({
       Value<String> id,
       Value<String> name,
+      Value<String?> variant,
+      Value<String?> variantGroupId,
       Value<String?> sku,
       Value<String> unit,
       Value<String> kind,
@@ -5455,6 +5564,16 @@ class $$ProductsTableFilterComposer
 
   ColumnFilters<String> get name => $composableBuilder(
     column: $table.name,
+    builder: (column) => ColumnFilters(column),
+  );
+
+  ColumnFilters<String> get variant => $composableBuilder(
+    column: $table.variant,
+    builder: (column) => ColumnFilters(column),
+  );
+
+  ColumnFilters<String> get variantGroupId => $composableBuilder(
+    column: $table.variantGroupId,
     builder: (column) => ColumnFilters(column),
   );
 
@@ -5533,6 +5652,16 @@ class $$ProductsTableOrderingComposer
     builder: (column) => ColumnOrderings(column),
   );
 
+  ColumnOrderings<String> get variant => $composableBuilder(
+    column: $table.variant,
+    builder: (column) => ColumnOrderings(column),
+  );
+
+  ColumnOrderings<String> get variantGroupId => $composableBuilder(
+    column: $table.variantGroupId,
+    builder: (column) => ColumnOrderings(column),
+  );
+
   ColumnOrderings<String> get sku => $composableBuilder(
     column: $table.sku,
     builder: (column) => ColumnOrderings(column),
@@ -5603,6 +5732,14 @@ class $$ProductsTableAnnotationComposer
 
   GeneratedColumn<String> get name =>
       $composableBuilder(column: $table.name, builder: (column) => column);
+
+  GeneratedColumn<String> get variant =>
+      $composableBuilder(column: $table.variant, builder: (column) => column);
+
+  GeneratedColumn<String> get variantGroupId => $composableBuilder(
+    column: $table.variantGroupId,
+    builder: (column) => column,
+  );
 
   GeneratedColumn<String> get sku =>
       $composableBuilder(column: $table.sku, builder: (column) => column);
@@ -5680,6 +5817,8 @@ class $$ProductsTableTableManager
               ({
                 Value<String> id = const Value.absent(),
                 Value<String> name = const Value.absent(),
+                Value<String?> variant = const Value.absent(),
+                Value<String?> variantGroupId = const Value.absent(),
                 Value<String?> sku = const Value.absent(),
                 Value<String> unit = const Value.absent(),
                 Value<String> kind = const Value.absent(),
@@ -5695,6 +5834,8 @@ class $$ProductsTableTableManager
               }) => ProductsCompanion(
                 id: id,
                 name: name,
+                variant: variant,
+                variantGroupId: variantGroupId,
                 sku: sku,
                 unit: unit,
                 kind: kind,
@@ -5712,6 +5853,8 @@ class $$ProductsTableTableManager
               ({
                 required String id,
                 required String name,
+                Value<String?> variant = const Value.absent(),
+                Value<String?> variantGroupId = const Value.absent(),
                 Value<String?> sku = const Value.absent(),
                 Value<String> unit = const Value.absent(),
                 Value<String> kind = const Value.absent(),
@@ -5727,6 +5870,8 @@ class $$ProductsTableTableManager
               }) => ProductsCompanion.insert(
                 id: id,
                 name: name,
+                variant: variant,
+                variantGroupId: variantGroupId,
                 sku: sku,
                 unit: unit,
                 kind: kind,

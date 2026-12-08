@@ -68,7 +68,7 @@ class SaleHandler
             foreach ($products as $p) {
                 $priceEtb = number_format($p->sell_price_cents / 100, 2) . ' ETB';
                 $currentRow[] = [
-                    'text' => "{$p->name} ({$priceEtb})",
+                    'text' => "{$p->displayName()} ({$priceEtb})",
                     'callback_data' => "sale:pick:{$p->id}",
                 ];
 
@@ -120,14 +120,14 @@ class SaleHandler
 
         $this->botState->start($chatId, 'sale', 'await_qty', [
             'product_id' => $product->id,
-            'product_name' => $product->name,
+            'product_name' => $product->displayName(),
             'unit' => $product->unit,
             'sell_price_cents' => $product->sell_price_cents,
             'cart' => $cart,
         ]);
 
         $prompt = __('sale_ask_qty', [
-            'product' => $product->name,
+            'product' => $product->displayName(),
             'price' => $priceEtb,
             'stock' => $stockFormatted,
             'unit' => $product->unit,
@@ -214,7 +214,7 @@ class SaleHandler
         $cart = $data['cart'] ?? [];
         $cart[] = [
             'product_id' => $product->id,
-            'name' => $product->name,
+            'name' => $product->displayName(),
             'unit' => $product->unit,
             'qty_milli' => $neededMilli,
             'qty_formatted' => LedgerService::formatQty($neededMilli),

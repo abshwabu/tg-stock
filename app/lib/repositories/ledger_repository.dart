@@ -391,6 +391,8 @@ class LedgerRepository {
   Future<Product> createProduct({
     String? id,
     required String name,
+    String? variant,
+    String? variantGroupId,
     String? sku,
     String unit = 'pcs',
     String kind = 'stockable',
@@ -409,6 +411,8 @@ class LedgerRepository {
     final prod = await db.createProduct(
       id: id,
       name: name,
+      variant: variant,
+      variantGroupId: variantGroupId,
       sku: sku,
       unit: unit,
       kind: kind,
@@ -429,6 +433,65 @@ class LedgerRepository {
     }
 
     return prod;
+  }
+
+  /// Creates multiple variant products sharing a [variantGroupId].
+  /// Each variant inherits base [name], [unit], [kind], [sellPriceCents], [costPriceCents],
+  /// [askPrice], [lowStockAtMilli], and [materials] unless overridden in [variants].
+  Future<List<Product>> createProductWithVariants({
+    required String name,
+    String unit = 'pcs',
+    String kind = 'stockable',
+    int costPriceCents = 0,
+    int sellPriceCents = 0,
+    bool askPrice = false,
+    int? lowStockAtMilli,
+    List<Map<String, dynamic>>? materials,
+    required List<({
+      String variant,
+      int? sellPriceCents,
+      int? costPriceCents,
+      int? openingStockMilli,
+      String? sku,
+    })> variants,
+  }) async {
+    if (variants.isEmpty) {
+      throw ArgumentError('At least one variant is required.');
+    }
+    final groupId = UuidGenerator.v7();
+    final created = <Product>[];
+    for (final v in variants) {
+      final vName = v.variant.trim();
+      if (vName.isEmpty) continue;
+      final p = await createProduct(
+        name: name,
+        variant: vName,
+        variantGroupId: groupId,
+        sku: v.sku?.trim().isNotEmpty == true ? v.sku!.trim() : null,
+        unit: unit,
+        kind: kind,
+        costPriceCents: v.costPriceCents ?? costPriceCents,
+        sellPriceCents: v.sellPriceCents ?? sellPriceCents,
+        askPrice: askPrice,
+        lowStockAtMilli: lowStockAtMilli,
+        openingStockMilli: kind == 'stockable' ? v.openingStockMilli : null,
+        materials: materials,
+      );
+      created.add(p);
+    }
+    return created;
+  }
+
+  /// Lists active sibling products sharing the same [variantGroupId].
+  Future<List<Product>> listSiblingVariants(String variantGroupId, {String? excludeProductId}) async {
+    final rows = await (db.select(db.products)
+          ..where((p) =>
+              p.deletedAtMs.isNull() &
+              p.variantGroupId.equals(variantGroupId))
+          ..orderBy([(p) => OrderingTerm(expression: p.variant, mode: OrderingMode.asc)]))
+        .get();
+    if (excludeProductId == null) return rows;
+    return rows.where((p) => p.id != excludeProductId).toList();
   }
 
   Future<void> updateProduct(Product product, {List<Map<String, dynamic>>? materials}) async {
@@ -572,10 +635,14 @@ class LedgerRepository {
       q = q
         ..where((p) =>
             p.name.lower().like('%$queryClean%') |
+            (p.variant.isNotNull() & p.variant.lower().like('%$queryClean%')) |
             (p.sku.isNotNull() & p.sku.lower().like('%$queryClean%')));
     }
 
-    final prods = await (q..orderBy([(p) => OrderingTerm(expression: p.name, mode: OrderingMode.asc)])).get();
+    final prods = await (q..orderBy([
+      (p) => OrderingTerm(expression: p.name, mode: OrderingMode.asc),
+      (p) => OrderingTerm(expression: p.variant, mode: OrderingMode.asc),
+    ])).get();
     final locationsEnabled = await getLocationsEnabled();
     final Map<String, String> locationNames = locationsEnabled
         ? {for (final loc in await listLocations(includeInactive: true)) loc.id: loc.name}

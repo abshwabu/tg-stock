@@ -573,7 +573,7 @@ class _TransferScreenState extends State<TransferScreen> with SingleTickerProvid
             items: _products.map((p) {
               return DropdownMenuItem<Product>(
                 value: p,
-                child: Text(p.name, overflow: TextOverflow.ellipsis),
+                child: Text(p.displayName, overflow: TextOverflow.ellipsis),
               );
             }).toList(),
             onChanged: (p) {

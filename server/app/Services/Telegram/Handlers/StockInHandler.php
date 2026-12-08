@@ -52,7 +52,7 @@ class StockInHandler
             $rows = [];
             foreach ($products as $p) {
                 $rows[] = [
-                    ['text' => "📦 {$p->name}", 'callback_data' => "stockin:start:{$p->id}"],
+                    ['text' => "📦 {$p->displayName()}", 'callback_data' => "stockin:start:{$p->id}"],
                 ];
             }
 
@@ -82,13 +82,13 @@ class StockInHandler
 
         $this->botState->start($chatId, 'stock_in', 'await_qty', [
             'product_id' => $product->id,
-            'product_name' => $product->name,
+            'product_name' => $product->displayName(),
             'unit' => $product->unit,
             'current_stock' => $currentStock,
         ]);
 
         $prompt = __('stock_in_ask_qty', [
-            'product' => $product->name,
+            'product' => $product->displayName(),
             'stock' => $currentStock,
             'unit' => $product->unit,
         ]);
@@ -193,7 +193,7 @@ class StockInHandler
         $this->botState->clear($chatId);
 
         $successText = __('stock_in_success', [
-            'product' => $product->name,
+            'product' => $product->displayName(),
             'added' => LedgerService::formatQty($qtyMilli),
             'unit' => $product->unit,
             'new_stock' => LedgerService::formatQty($newStockMilli),

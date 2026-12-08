@@ -55,7 +55,10 @@ class ProductHandler
         if ($total === 0) {
             $buttons = [];
             if ($this->permissionService->can($user, 'products.create')) {
-                $buttons[] = [['text' => __('btn_add_product'), 'callback_data' => 'prod:add:start']];
+                $buttons[] = [
+                    ['text' => __('btn_add_product'), 'callback_data' => 'prod:add:start'],
+                    ['text' => __('btn_add_variants'), 'callback_data' => 'prod:add:variants_start'],
+                ];
             }
             $this->telegram->sendMessage(
                 $chatId,
@@ -93,16 +96,17 @@ class ProductHandler
 
             $rows[] = [
                 [
-                    'text' => "{$lowMark}{$prod->name} — {$stockQty} {$prod->unit} ({$priceEtb} ETB)",
+                    'text' => "{$lowMark}{$prod->displayName()} — {$stockQty} {$prod->unit} ({$priceEtb} ETB)",
                     'callback_data' => "prod:view:{$prod->id}",
                 ],
             ];
         }
 
-        // Action row: Add Product and Low Stock filter
+        // Action row: Add Product, Add Variants, and Low Stock filter
         $actionRow = [];
         if ($this->permissionService->can($user, 'products.create')) {
             $actionRow[] = ['text' => __('btn_add_product'), 'callback_data' => 'prod:add:start'];
+            $actionRow[] = ['text' => __('btn_add_variants'), 'callback_data' => 'prod:add:variants_start'];
         }
         $actionRow[] = ['text' => '⚠️ ' . ($locale === 'en' ? 'Low Stock' : 'ያነሱ ዕቃዎች'), 'callback_data' => 'prod:lowstock:1'];
         $rows[] = $actionRow;
@@ -215,8 +219,35 @@ class ProductHandler
             ? "• ዝቅተኛ ገደብ: <b>" . LedgerService::formatQty($threshold) . " {$product->unit}</b>\n"
             : "";
 
+        $variantLineEn = !empty($product->variant)
+            ? "• Variant: <b>" . htmlspecialchars($product->variant, ENT_QUOTES) . "</b>\n"
+            : "";
+        $variantLineAm = !empty($product->variant)
+            ? "• ልዩነት: <b>" . htmlspecialchars($product->variant, ENT_QUOTES) . "</b>\n"
+            : "";
+
+        $siblingText = '';
+        if (!empty($product->variant_group_id)) {
+            $siblings = Product::withoutGlobalScope(ShopScope::class)
+                ->where('shop_id', $shopId)
+                ->where('variant_group_id', $product->variant_group_id)
+                ->where('id', '!=', $product->id)
+                ->whereNull('deleted_at_ms')
+                ->orderBy('variant', 'asc')
+                ->pluck('variant')
+                ->filter()
+                ->values()
+                ->all();
+            if (!empty($siblings)) {
+                $siblingList = implode(', ', array_map(fn ($v) => htmlspecialchars((string) $v, ENT_QUOTES), $siblings));
+                $siblingText = "\n🎨 " . ($locale === 'en' ? "Other Variants: <b>{$siblingList}</b>" : "ሌሎች ልዩነቶች: <b>{$siblingList}</b>");
+            }
+        }
+
+        $displayName = htmlspecialchars($product->displayName(), ENT_QUOTES);
         if ($locale === 'en') {
-            $cardText = "📦 <b>Product Card: {$product->name}</b> {$badge}\n"
+            $cardText = "📦 <b>Product Card: {$displayName}</b> {$badge}\n"
+                . $variantLineEn
                 . "• Selling Price: <b>{$sellPriceStr}</b>\n"
                 . "• Cost Price: <b>{$costPriceStr}</b>\n"
                 . "• Total Stock: <b>{$totalStockFormatted} {$product->unit}</b>\n"
@@ -224,9 +255,11 @@ class ProductHandler
                 . "• SKU: <code>" . ($product->sku ?? '—') . "</code>\n\n"
                 . "📍 <b>Stock by Location:</b>\n"
                 . ($locStockText ?: "• (No locations configured)")
-                . $transitText;
+                . $transitText
+                . $siblingText;
         } else {
-            $cardText = "📦 <b>የዕቃ ካርድ: {$product->name}</b> {$badge}\n"
+            $cardText = "📦 <b>የዕቃ ካርድ: {$displayName}</b> {$badge}\n"
+                . $variantLineAm
                 . "• የመሸጫ ዋጋ: <b>{$sellPriceStr}</b>\n"
                 . "• የግዢ ዋጋ: <b>{$costPriceStr}</b>\n"
                 . "• ጠቅላላ ስቶክ: <b>{$totalStockFormatted} {$product->unit}</b>\n"
@@ -234,7 +267,8 @@ class ProductHandler
                 . "• ባርኮድ/SKU: <code>" . ($product->sku ?? '—') . "</code>\n\n"
                 . "📍 <b>ስቶክ በቦታ:</b>\n"
                 . ($locStockText ?: "• (የተመዘገበ ቦታ የለም)")
-                . $transitText;
+                . $transitText
+                . $siblingText;
         }
 
         // 3. Permission-gated buttons
@@ -304,6 +338,7 @@ class ProductHandler
             ->whereNull('deleted_at_ms')
             ->where(function ($q) use ($trimmed): void {
                 $q->where('name', 'LIKE', "%{$trimmed}%")
+                    ->orWhere('variant', 'LIKE', "%{$trimmed}%")
                     ->orWhere('sku', 'LIKE', "%{$trimmed}%");
             })
             ->take(8)
@@ -334,7 +369,7 @@ class ProductHandler
 
             $rows[] = [
                 [
-                    'text' => "{$prod->name} — {$stockQty} {$prod->unit} ({$priceEtb} ETB)",
+                    'text' => "{$prod->displayName()} — {$stockQty} {$prod->unit} ({$priceEtb} ETB)",
                     'callback_data' => "prod:view:{$prod->id}",
                 ],
             ];
@@ -349,7 +384,7 @@ class ProductHandler
     /**
      * Initiate Add Product step-by-step flow.
      */
-    public function startAddProduct(int|string $chatId, ?User $user, ?string $prefilledName = null): void
+    public function startAddProduct(int|string $chatId, ?User $user, ?string $prefilledName = null, bool $variantsMode = false): void
     {
         $locale = $user?->language ?? 'am';
         app()->setLocale($locale);
@@ -363,6 +398,7 @@ class ProductHandler
             $this->botState->start($chatId, 'add_product', 'sell_price', [
                 'name' => trim($prefilledName),
                 'language' => $locale,
+                'variants_mode' => $variantsMode,
             ]);
             $this->telegram->sendMessage($chatId, __('add_product_sell_price'), [
                 'reply_markup' => TelegramUi::cancelKeyboard($locale),
@@ -372,6 +408,7 @@ class ProductHandler
 
         $this->botState->start($chatId, 'add_product', 'name', [
             'language' => $locale,
+            'variants_mode' => $variantsMode,
         ]);
 
         $this->telegram->sendMessage($chatId, __('add_product_name'), [
@@ -413,10 +450,22 @@ class ProductHandler
             }
 
             $priceCents = (int) round($price * 100);
+            if (!empty($data['variants_mode'])) {
+                $this->botState->next($chatId, 'unit', [
+                    'sell_price_cents' => $priceCents,
+                    'opening_stock_milli' => 0,
+                ]);
+                $this->promptUnitSelection($chatId, $locale);
+                return;
+            }
+
             $this->botState->next($chatId, 'opening_stock', ['sell_price_cents' => $priceCents]);
 
             $skipBtn = TelegramUi::inlineKeyboard([
-                [['text' => __('btn_skip'), 'callback_data' => 'prod:add:skip_opening']],
+                [
+                    ['text' => __('btn_skip'), 'callback_data' => 'prod:add:skip_opening'],
+                    ['text' => __('btn_add_variants'), 'callback_data' => 'prod:add:variants_enable'],
+                ],
             ]);
 
             $this->telegram->sendMessage($chatId, __('add_product_opening_stock'), [
@@ -480,7 +529,26 @@ class ProductHandler
                 return;
             }
 
+            if (!empty($data['variants_mode'])) {
+                $this->promptVariantsInput($chatId, $costCents, $data, $user);
+                return;
+            }
+
             $this->finalizeProductCreation($chatId, $costCents, $data, $user);
+            return;
+        }
+
+        if ($step === 'variants') {
+            $parsed = $this->parseVariantEntries($text);
+            if (empty($parsed)) {
+                $this->promptVariantsInput($chatId, (int) ($data['cost_price_cents'] ?? 0), $data, $user);
+                return;
+            }
+
+            $variants = array_merge($data['variants'] ?? [], $parsed);
+            $data['variants'] = $variants;
+            $this->botState->set($chatId, 'add_product', 'variants_preview', $data);
+            $this->sendVariantsPreview($chatId, $data, $locale);
         }
     }
 
@@ -570,6 +638,241 @@ class ProductHandler
             __('add_product_success', ['name' => $product->name]),
             ['reply_markup' => TelegramUi::mainMenuKeyboard($locale)]
         );
+
+        $this->handleList($chatId, $user, 1);
+    }
+
+    /**
+     * Prompt user to enter variant names (and optional price/stock/sku overrides).
+     */
+    public function promptVariantsInput(int|string $chatId, int $costCents, array $data, ?User $user): void
+    {
+        $locale = $user?->language ?? 'am';
+        app()->setLocale($locale);
+
+        $data['cost_price_cents'] = $costCents;
+        $this->botState->set($chatId, 'add_product', 'variants', $data);
+
+        $basePrice = number_format(((int) ($data['sell_price_cents'] ?? 0)) / 100, 2);
+        $unit = $data['unit'] ?? 'pcs';
+
+        if ($locale === 'en') {
+            $msg = "🎨 <b>Add Variants for {$data['name']}</b>\n"
+                . "Base Price: <b>{$basePrice} ETB / {$unit}</b>\n\n"
+                . "Send variant names separated by commas (e.g. <code>S, M, L</code>)\n"
+                . "Or one per line with optional price, stock, SKU:\n"
+                . "<code>Large | 300 | 10 | SKU-L</code>";
+        } else {
+            $msg = "🎨 <b>ለ {$data['name']} ልዩነቶች (Variants) ያስገቡ</b>\n"
+                . "መደበኛ ዋጋ: <b>{$basePrice} ብር / {$unit}</b>\n\n"
+                . "የልዩነት ስሞችን በኮማ ለይተው ይላኩ (ለምሳሌ <code>S, M, L</code>)\n"
+                . "ወይም በየመስመሩ ከአማራጭ ዋጋ፣ ስቶክ እና ባርኮድ ጋር:\n"
+                . "<code>Large | 300 | 10 | SKU-L</code>";
+        }
+
+        $this->telegram->sendMessage($chatId, $msg, [
+            'reply_markup' => TelegramUi::cancelKeyboard($locale),
+        ]);
+    }
+
+    /**
+     * Parse comma-separated or pipe-delimited variant entries.
+     *
+     * @return array<int, array{variant: string, sell_price_cents: ?int, opening_stock_milli: int, sku: ?string}>
+     */
+    public function parseVariantEntries(string $input): array
+    {
+        $trimmed = trim($input);
+        if ($trimmed === '') {
+            return [];
+        }
+
+        $entries = [];
+        if (str_contains($trimmed, '|') || str_contains($trimmed, "\n")) {
+            $lines = preg_split('/\r\n|\r|\n/', $trimmed) ?: [];
+            foreach ($lines as $line) {
+                $line = trim($line);
+                if ($line === '') {
+                    continue;
+                }
+                $parts = array_map('trim', explode('|', $line));
+                $variantName = $parts[0] ?? '';
+                if ($variantName === '') {
+                    continue;
+                }
+
+                $sellOverride = null;
+                if (isset($parts[1]) && $parts[1] !== '') {
+                    $num = TelegramUi::parseNumber($parts[1]);
+                    if ($num !== null && $num >= 0) {
+                        $sellOverride = (int) round($num * 100);
+                    }
+                }
+
+                $stockMilli = 0;
+                if (isset($parts[2]) && $parts[2] !== '') {
+                    $qty = TelegramUi::parseNumber($parts[2]);
+                    if ($qty !== null && $qty >= 0) {
+                        $stockMilli = LedgerService::parseQty((string) $qty);
+                    }
+                }
+
+                $sku = (isset($parts[3]) && $parts[3] !== '') ? $parts[3] : null;
+
+                $entries[] = [
+                    'variant' => $variantName,
+                    'sell_price_cents' => $sellOverride,
+                    'opening_stock_milli' => $stockMilli,
+                    'sku' => $sku,
+                ];
+            }
+            return $entries;
+        }
+
+        // Comma-separated (including Amharic comma '፣')
+        $normalized = str_replace('፣', ',', $trimmed);
+        $parts = array_map('trim', explode(',', $normalized));
+        foreach ($parts as $part) {
+            if ($part === '') {
+                continue;
+            }
+            $entries[] = [
+                'variant' => $part,
+                'sell_price_cents' => null,
+                'opening_stock_milli' => 0,
+                'sku' => null,
+            ];
+        }
+
+        return $entries;
+    }
+
+    /**
+     * Show preview of pending variants and confirm/add-more buttons.
+     */
+    public function sendVariantsPreview(int|string $chatId, array $data, string $locale): void
+    {
+        $variants = $data['variants'] ?? [];
+        $baseSellCents = (int) ($data['sell_price_cents'] ?? 0);
+        $unit = $data['unit'] ?? 'pcs';
+        $count = count($variants);
+
+        $lines = [];
+        foreach ($variants as $v) {
+            $vName = htmlspecialchars((string) $v['variant'], ENT_QUOTES);
+            $priceCents = $v['sell_price_cents'] ?? $baseSellCents;
+            $priceStr = number_format($priceCents / 100, 2) . ' ETB';
+            $stockStr = $v['opening_stock_milli'] > 0
+                ? ' • ' . LedgerService::formatQty((int) $v['opening_stock_milli']) . " {$unit}"
+                : '';
+            $skuStr = !empty($v['sku']) ? ' • SKU: ' . htmlspecialchars((string) $v['sku'], ENT_QUOTES) : '';
+            $lines[] = "• <b>{$vName}</b> — {$priceStr}{$stockStr}{$skuStr}";
+        }
+
+        $header = $locale === 'en'
+            ? "🎨 <b>{$data['name']} — {$count} Variant(s) Ready:</b>\n\n"
+            : "🎨 <b>{$data['name']} — {$count} ልዩነት(ቶች) ዝግጁ ናቸው:</b>\n\n";
+
+        $keyboard = TelegramUi::inlineKeyboard([
+            [
+                ['text' => $locale === 'en' ? '➕ Add More' : '➕ ሌላ ጨምር', 'callback_data' => 'prod:add:variants_more'],
+                ['text' => $locale === 'en' ? "✅ Create {$count}" : "✅ {$count} መዝግብ", 'callback_data' => 'prod:add:variants_confirm'],
+            ],
+            [
+                ['text' => __('btn_cancel'), 'callback_data' => 'prod:add:cancel'],
+            ],
+        ]);
+
+        $this->telegram->sendMessage($chatId, $header . implode("\n", $lines), [
+            'reply_markup' => $keyboard,
+        ]);
+    }
+
+    /**
+     * Persist all pending variants sharing a variant_group_id and record opening stock.
+     */
+    public function finalizeVariantsCreation(int|string $chatId, array $data, ?User $user): void
+    {
+        $locale = $user?->language ?? 'am';
+        app()->setLocale($locale);
+
+        $shopId = (string) $user->shop_id;
+        $nowMs = (int) (microtime(true) * 1000);
+        $groupId = (string) Str::uuid7();
+        $baseSellCents = (int) ($data['sell_price_cents'] ?? 0);
+        $costCents = (int) ($data['cost_price_cents'] ?? 0);
+        $unit = $data['unit'] ?? 'pcs';
+        $variants = $data['variants'] ?? [];
+
+        if (empty($variants)) {
+            $this->botState->clear($chatId);
+            $this->telegram->sendMessage($chatId, __('action_cancelled'), [
+                'reply_markup' => TelegramUi::mainMenuKeyboard($locale),
+            ]);
+            return;
+        }
+
+        $createdCount = 0;
+        foreach ($variants as $idx => $v) {
+            $productId = (string) Str::uuid7();
+            $sellCents = $v['sell_price_cents'] !== null ? (int) $v['sell_price_cents'] : $baseSellCents;
+            $product = Product::withoutGlobalScope(ShopScope::class)->create([
+                'id' => $productId,
+                'shop_id' => $shopId,
+                'name' => $data['name'],
+                'variant' => $v['variant'],
+                'variant_group_id' => $groupId,
+                'sku' => $v['sku'] ?? null,
+                'unit' => $unit,
+                'sell_price_cents' => $sellCents,
+                'cost_price_cents' => $costCents,
+                'is_active' => true,
+                'updated_at_ms' => $nowMs + $idx,
+            ]);
+
+            Change::withoutGlobalScope(ShopScope::class)->create([
+                'shop_id' => $shopId,
+                'device_id' => null,
+                'entity' => 'product',
+                'entity_id' => $product->id,
+            ]);
+
+            $openingMilli = (int) ($v['opening_stock_milli'] ?? 0);
+            if ($openingMilli > 0) {
+                $movement = new Movement([
+                    'id' => (string) Str::uuid7(),
+                    'shop_id' => $shopId,
+                    'product_id' => $product->id,
+                    'user_id' => $user->id,
+                    'device_id' => null,
+                    'type' => 'in',
+                    'qty_milli' => $openingMilli,
+                    'unit_price_cents' => $costCents,
+                    'note' => 'Opening Stock',
+                    'created_at_ms' => $nowMs + $idx,
+                ]);
+                $this->ledger->record($movement);
+            }
+
+            $createdCount++;
+        }
+
+        \App\Services\ActivityLogger::log(
+            $shopId,
+            $user->id,
+            'product.create',
+            "Created {$createdCount} variants of {$data['name']} (Unit: {$unit})"
+        );
+
+        $this->botState->clear($chatId);
+
+        $successMsg = $locale === 'en'
+            ? "✅ Created <b>{$createdCount}</b> variants of <b>{$data['name']}</b>!"
+            : "✅ <b>{$createdCount}</b> የ<b>{$data['name']}</b> ልዩነቶች በተሳካ ሁኔታ ተመዝግበዋል!";
+
+        $this->telegram->sendMessage($chatId, $successMsg, [
+            'reply_markup' => TelegramUi::mainMenuKeyboard($locale),
+        ]);
 
         $this->handleList($chatId, $user, 1);
     }

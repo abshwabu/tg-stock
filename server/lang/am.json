@@ -39,6 +39,7 @@
   "btn_delete": "🗑 ሰርዝ",
   "btn_adjust": "🔧 አስተካክል",
   "btn_add_product": "➕ አዲስ ዕቃ መዝግብ",
+  "btn_add_variants": "🎨 ልዩነቶች መዝግብ",
   "btn_skip": "⏩ ዝለል",
   "add_product_name": "📝 የዕቃውን <b>ስም</b> ያስገቡ:",
   "add_product_sell_price": "💵 የዕቃውን <b>የመሸጫ ዋጋ</b> በብር ያስገቡ (ለምሳሌ 120 ወይም 25.50):",

@@ -815,6 +815,19 @@ class SyncEngine {
 
       final isDelete = op == 'delete' || data['deleted_at'] != null;
       final name = data['name']?.toString() ?? (existing?.name ?? 'Product');
+      final variantRaw = data.containsKey('variant')
+          ? data['variant']?.toString()
+          : existing?.variant;
+      final variant = (variantRaw != null && variantRaw.trim().isNotEmpty)
+          ? variantRaw.trim()
+          : null;
+      final variantGroupIdRaw = data.containsKey('variant_group_id')
+          ? data['variant_group_id']?.toString()
+          : existing?.variantGroupId;
+      final variantGroupId =
+          (variantGroupIdRaw != null && variantGroupIdRaw.trim().isNotEmpty)
+              ? variantGroupIdRaw.trim()
+              : null;
       final sku = data['sku']?.toString();
       final unit = data['unit']?.toString() ?? 'pcs';
       final kind = data['kind']?.toString() ?? (existing?.kind ?? 'stockable');
@@ -845,6 +858,8 @@ class SyncEngine {
       final product = Product(
         id: prodId,
         name: name,
+        variant: variant,
+        variantGroupId: variantGroupId,
         sku: sku,
         unit: unit,
         kind: kind,

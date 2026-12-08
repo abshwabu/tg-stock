@@ -105,7 +105,7 @@ class UndoHandler
             ->where('id', $last->product_id)
             ->first();
 
-        $productName = $product?->name ?? 'Product';
+        $productName = $product?->displayName() ?? 'Product';
         $productUnit = $product?->unit ?? 'pcs';
 
         // If the movement belongs to a sale, void the entire sale via BalanceService

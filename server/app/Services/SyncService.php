@@ -1327,7 +1327,7 @@ class SyncService
         array &$rejected
     ): void {
         $allowedFields = [
-            'id', 'name', 'sku', 'unit', 'cost_price_cents', 'sell_price_cents',
+            'id', 'name', 'variant', 'variant_group_id', 'sku', 'unit', 'cost_price_cents', 'sell_price_cents',
             'low_stock_at', 'is_active', 'updated_at',
             'kind', 'ask_price', 'materials', 'kind_changed_at',
         ];
@@ -1508,6 +1508,14 @@ class SyncService
             }
 
             $existing->name = $name;
+            if (array_key_exists('variant', $data)) {
+                $v = trim((string) ($data['variant'] ?? ''));
+                $existing->variant = $v !== '' ? $v : null;
+            }
+            if (array_key_exists('variant_group_id', $data)) {
+                $vg = trim((string) ($data['variant_group_id'] ?? ''));
+                $existing->variant_group_id = $vg !== '' ? $vg : null;
+            }
             $existing->sku = $data['sku'] ?? $existing->sku;
             $existing->unit = $data['unit'] ?? $existing->unit;
             if (array_key_exists('cost_price_cents', $data)) {
@@ -1549,10 +1557,18 @@ class SyncService
 
         // Create new product
         $newKind = $data['kind'] ?? 'stockable';
+        $variant = isset($data['variant']) && trim((string) $data['variant']) !== ''
+            ? trim((string) $data['variant'])
+            : null;
+        $variantGroupId = isset($data['variant_group_id']) && trim((string) $data['variant_group_id']) !== ''
+            ? trim((string) $data['variant_group_id'])
+            : null;
         Product::withoutGlobalScope(ShopScope::class)->create([
             'id' => $id,
             'shop_id' => $shopId,
             'name' => $name,
+            'variant' => $variant,
+            'variant_group_id' => $variantGroupId,
             'sku' => $data['sku'] ?? null,
             'unit' => $data['unit'] ?? 'pcs',
             'kind' => $newKind,
@@ -1849,6 +1865,8 @@ class SyncService
             $productData = [
                 'id' => $p->id,
                 'name' => $p->name,
+                'variant' => $p->variant,
+                'variant_group_id' => $p->variant_group_id,
                 'sku' => $p->sku,
                 'unit' => $p->unit,
                 'kind' => $p->kind ?? 'stockable',

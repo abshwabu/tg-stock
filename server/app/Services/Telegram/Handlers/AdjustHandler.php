@@ -63,14 +63,14 @@ class AdjustHandler
 
         $this->botState->start($chatId, 'adjust', 'await_qty', [
             'product_id' => $product->id,
-            'product_name' => $product->name,
+            'product_name' => $product->displayName(),
             'unit' => $product->unit,
             'current_stock_milli' => $currentStockMilli,
             'location_id' => $curLoc?->id,
         ]);
 
         $prompt = __('adjust_ask_qty', [
-            'product' => $product->name,
+            'product' => $product->displayName(),
             'stock' => $currentFormatted,
             'unit' => $product->unit,
         ]);
@@ -209,11 +209,11 @@ class AdjustHandler
             $shopId,
             $user?->id,
             'stock.adjust',
-            "Adjusted {$product->name} by {$diffFormatted} {$product->unit} (Reason: {$reasonText})"
+            "Adjusted {$product->displayName()} by {$diffFormatted} {$product->unit} (Reason: {$reasonText})"
         );
 
         $msg = __('adjust_success', [
-            'product' => $product->name,
+            'product' => $product->displayName(),
             'diff' => $diffFormatted,
             'unit' => $product->unit,
             'reason' => $reasonText,

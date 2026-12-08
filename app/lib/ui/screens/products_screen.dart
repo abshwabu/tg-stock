@@ -185,6 +185,7 @@ class _ProductsScreenState extends State<ProductsScreen> {
     bool askPrice = existing?.askPrice ?? false;
 
     final nameCtrl = TextEditingController(text: existing?.name ?? '');
+    final variantCtrl = TextEditingController(text: existing?.variant ?? '');
     final skuCtrl = TextEditingController(text: existing?.sku ?? '');
     final unitCtrl = TextEditingController(
       text: existing?.unit ?? (selectedKind == 'service' ? 'service' : 'pcs'),
@@ -201,6 +202,7 @@ class _ProductsScreenState extends State<ProductsScreen> {
           : '5',
     );
     final openingStockCtrl = TextEditingController(text: '0');
+    final List<_VariantDraft> variantDrafts = [];
 
     // Load existing materials if consumable
     List<({Product materialProduct, int qtyMilli})> materials = [];
@@ -318,6 +320,15 @@ class _ProductsScreenState extends State<ProductsScreen> {
                       ),
                       onChanged: (_) => setDialogState(() {}),
                     ),
+                    if (isEdit) ...[
+                      const SizedBox(height: 10),
+                      TextField(
+                        controller: variantCtrl,
+                        decoration: InputDecoration(
+                          labelText: dlgIsAm ? 'ልዩነት / ዓይነት (አማራጭ)' : 'Variant (Optional, e.g. Large, Red)',
+                        ),
+                      ),
+                    ],
                     if (isDuplicateName) ...[
                       const SizedBox(height: 6),
                       Container(
@@ -361,7 +372,7 @@ class _ProductsScreenState extends State<ProductsScreen> {
                         ),
                       ),
                     ],
-                    if (isProduct) ...[
+                    if (isProduct && (isEdit || variantDrafts.isEmpty)) ...[
                       const SizedBox(height: 10),
                       TextField(
                         controller: skuCtrl,
@@ -477,7 +488,7 @@ class _ProductsScreenState extends State<ProductsScreen> {
                           labelText: dlgIsAm ? 'ዝቅተኛ የስቶክ ገደብ' : 'Low Stock Alert Limit',
                         ),
                       ),
-                      if (!isEdit) ...[
+                      if (!isEdit && variantDrafts.isEmpty) ...[
                         const SizedBox(height: 10),
                         TextField(
                           controller: openingStockCtrl,
@@ -487,6 +498,135 @@ class _ProductsScreenState extends State<ProductsScreen> {
                           ),
                         ),
                       ],
+                    ],
+                    if (!isEdit) ...[
+                      const SizedBox(height: 14),
+                      Row(
+                        mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                        children: [
+                          Text(
+                            dlgIsAm ? 'ልዩነቶች (Variants)' : 'Variants (Optional)',
+                            style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 13),
+                          ),
+                          TextButton.icon(
+                            icon: const Icon(Icons.add, size: 16),
+                            label: Text(dlgIsAm ? 'ልዩነት ጨምር' : 'Add Variant'),
+                            onPressed: () {
+                              setDialogState(() {
+                                variantDrafts.add(_VariantDraft());
+                              });
+                            },
+                          ),
+                        ],
+                      ),
+                      if (variantDrafts.isEmpty)
+                        Text(
+                          dlgIsAm
+                              ? 'ለምሳሌ፡ S, M, L ወይም ቀይ, ሰማያዊ — እያንዳንዱ እንደ ራሱ ዕቃ ይመዘገባል።'
+                              : 'e.g. S, M, L or 500ml, 1L — each becomes its own item using the base price & unit unless overridden.',
+                          style: TextStyle(
+                            fontSize: 11,
+                            color: Theme.of(context).colorScheme.onSurfaceVariant,
+                          ),
+                        ),
+                      ...variantDrafts.asMap().entries.map((entry) {
+                        final idx = entry.key;
+                        final v = entry.value;
+                        return Container(
+                          margin: const EdgeInsets.only(top: 8),
+                          padding: const EdgeInsets.all(10),
+                          decoration: BoxDecoration(
+                            borderRadius: BorderRadius.circular(8),
+                            border: Border.all(
+                              color: Theme.of(context).colorScheme.outlineVariant,
+                            ),
+                          ),
+                          child: Column(
+                            children: [
+                              Row(
+                                children: [
+                                  Expanded(
+                                    child: TextField(
+                                      controller: v.variantCtrl,
+                                      decoration: InputDecoration(
+                                        isDense: true,
+                                        labelText: dlgIsAm
+                                            ? 'የልዩነት ስም #${idx + 1} *'
+                                            : 'Variant #${idx + 1} * (e.g. Large)',
+                                      ),
+                                    ),
+                                  ),
+                                  IconButton(
+                                    icon: const Icon(Icons.delete_outline, color: Colors.red, size: 20),
+                                    onPressed: () {
+                                      setDialogState(() {
+                                        final removed = variantDrafts.removeAt(idx);
+                                        removed.dispose();
+                                      });
+                                    },
+                                  ),
+                                ],
+                              ),
+                              const SizedBox(height: 8),
+                              Row(
+                                children: [
+                                  Expanded(
+                                    child: TextField(
+                                      controller: v.sellPriceCtrl,
+                                      keyboardType: const TextInputType.numberWithOptions(decimal: true),
+                                      decoration: InputDecoration(
+                                        isDense: true,
+                                        labelText: dlgIsAm ? 'መሸጫ (አማራጭ)' : 'Sell Price (opt.)',
+                                        hintText: sellPriceCtrl.text.isNotEmpty ? sellPriceCtrl.text : '0.00',
+                                      ),
+                                    ),
+                                  ),
+                                  const SizedBox(width: 8),
+                                  Expanded(
+                                    child: TextField(
+                                      controller: v.costPriceCtrl,
+                                      keyboardType: const TextInputType.numberWithOptions(decimal: true),
+                                      decoration: InputDecoration(
+                                        isDense: true,
+                                        labelText: dlgIsAm ? 'መግዣ (አማራጭ)' : 'Cost Price (opt.)',
+                                        hintText: costPriceCtrl.text.isNotEmpty ? costPriceCtrl.text : '0.00',
+                                      ),
+                                    ),
+                                  ),
+                                ],
+                              ),
+                              const SizedBox(height: 8),
+                              Row(
+                                children: [
+                                  if (isProduct) ...[
+                                    Expanded(
+                                      child: TextField(
+                                        controller: v.openingStockCtrl,
+                                        keyboardType: const TextInputType.numberWithOptions(decimal: true),
+                                        decoration: InputDecoration(
+                                          isDense: true,
+                                          labelText: dlgIsAm ? 'መጀመሪያ ስቶክ' : 'Stock (opt.)',
+                                          hintText: '0',
+                                        ),
+                                      ),
+                                    ),
+                                    const SizedBox(width: 8),
+                                  ],
+                                  Expanded(
+                                    child: TextField(
+                                      controller: v.skuCtrl,
+                                      decoration: InputDecoration(
+                                        isDense: true,
+                                        labelText: dlgIsAm ? 'ባርኮድ (አማራጭ)' : 'SKU (opt.)',
+                                      ),
+                                    ),
+                                  ),
+                                ],
+                              ),
+                            ],
+                          ),
+                        );
+                      }),
                     ],
                     if (isConsumable) ...[
                       const SizedBox(height: 16),
@@ -727,8 +867,10 @@ class _ProductsScreenState extends State<ProductsScreen> {
 
       try {
         if (isEdit) {
+          final cleanVariant = variantCtrl.text.trim();
           final updated = existing.copyWith(
             name: name,
+            variant: Value(cleanVariant.isNotEmpty ? cleanVariant : null),
             sku: sku != null ? Value(sku) : const Value.absent(),
             unit: unit,
             sellPriceCents: sellPriceCents,
@@ -739,19 +881,48 @@ class _ProductsScreenState extends State<ProductsScreen> {
           );
           await widget.repository.updateProduct(updated, materials: materialPayload);
         } else {
-          final openingMilli = QuantityFormatter.parseQty(openingStockCtrl.text);
-          await widget.repository.createProduct(
-            name: name,
-            sku: sku,
-            unit: unit,
-            sellPriceCents: sellPriceCents,
-            costPriceCents: costPriceCents,
-            lowStockAtMilli: selectedKind == 'stockable' && lowStockMilli > 0 ? lowStockMilli : null,
-            openingStockMilli: selectedKind == 'stockable' && openingMilli > 0 ? openingMilli : null,
-            kind: selectedKind,
-            askPrice: selectedKind == 'service' ? askPrice : false,
-            materials: materialPayload,
-          );
+          final validVariants = variantDrafts
+              .where((v) => v.variantCtrl.text.trim().isNotEmpty)
+              .toList();
+          if (validVariants.isNotEmpty) {
+            await widget.repository.createProductWithVariants(
+              name: name,
+              unit: unit,
+              kind: selectedKind,
+              sellPriceCents: sellPriceCents,
+              costPriceCents: costPriceCents,
+              lowStockAtMilli: selectedKind == 'stockable' && lowStockMilli > 0 ? lowStockMilli : null,
+              askPrice: selectedKind == 'service' ? askPrice : false,
+              materials: materialPayload,
+              variants: validVariants.map((v) {
+                final vSellText = v.sellPriceCtrl.text.trim();
+                final vCostText = v.costPriceCtrl.text.trim();
+                final vStockText = v.openingStockCtrl.text.trim();
+                final vSkuText = v.skuCtrl.text.trim();
+                return (
+                  variant: v.variantCtrl.text.trim(),
+                  sellPriceCents: vSellText.isNotEmpty ? MoneyFormatter.parseCents(vSellText) : null,
+                  costPriceCents: vCostText.isNotEmpty ? MoneyFormatter.parseCents(vCostText) : null,
+                  openingStockMilli: vStockText.isNotEmpty ? QuantityFormatter.parseQty(vStockText) : null,
+                  sku: vSkuText.isNotEmpty ? vSkuText : null,
+                );
+              }).toList(),
+            );
+          } else {
+            final openingMilli = QuantityFormatter.parseQty(openingStockCtrl.text);
+            await widget.repository.createProduct(
+              name: name,
+              sku: sku,
+              unit: unit,
+              sellPriceCents: sellPriceCents,
+              costPriceCents: costPriceCents,
+              lowStockAtMilli: selectedKind == 'stockable' && lowStockMilli > 0 ? lowStockMilli : null,
+              openingStockMilli: selectedKind == 'stockable' && openingMilli > 0 ? openingMilli : null,
+              kind: selectedKind,
+              askPrice: selectedKind == 'service' ? askPrice : false,
+              materials: materialPayload,
+            );
+          }
         }
 
         widget.onMutation?.call();
@@ -767,6 +938,11 @@ class _ProductsScreenState extends State<ProductsScreen> {
         }
       }
     }
+
+    for (final v in variantDrafts) {
+      v.dispose();
+    }
+    variantCtrl.dispose();
   }
 
   Future<void> _confirmDeleteProduct(Product product) async {
@@ -855,7 +1031,7 @@ class _ProductsScreenState extends State<ProductsScreen> {
                 children: [
                   Expanded(
                     child: Text(
-                      p.name,
+                      p.displayName,
                       style: const TextStyle(fontSize: 18, fontWeight: FontWeight.bold),
                     ),
                   ),
@@ -1261,7 +1437,7 @@ class _ProductsScreenState extends State<ProductsScreen> {
                                   crossAxisAlignment: CrossAxisAlignment.start,
                                   children: [
                                     Text(
-                                      p.name,
+                                      p.displayName,
                                       style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 16),
                                     ),
                                     const SizedBox(height: 4),
@@ -1362,5 +1538,21 @@ class _ProductsScreenState extends State<ProductsScreen> {
         label: Text(isAm ? 'አዲስ ዕቃ መዝግብ' : 'Add Product'),
       ),
     );
+  }
+}
+
+class _VariantDraft {
+  final TextEditingController variantCtrl = TextEditingController();
+  final TextEditingController sellPriceCtrl = TextEditingController();
+  final TextEditingController costPriceCtrl = TextEditingController();
+  final TextEditingController openingStockCtrl = TextEditingController();
+  final TextEditingController skuCtrl = TextEditingController();
+
+  void dispose() {
+    variantCtrl.dispose();
+    sellPriceCtrl.dispose();
+    costPriceCtrl.dispose();
+    openingStockCtrl.dispose();
+    skuCtrl.dispose();
   }
 }

@@ -316,6 +316,7 @@ class _ProductSelectionSheetState extends State<_ProductSelectionSheet> {
       if (_query.isEmpty) return true;
       final q = _query.toLowerCase();
       return p.product.name.toLowerCase().contains(q) ||
+          (p.product.variant?.toLowerCase().contains(q) ?? false) ||
           (p.product.sku?.toLowerCase().contains(q) ?? false);
     }).toList();
 
@@ -349,7 +350,7 @@ class _ProductSelectionSheetState extends State<_ProductSelectionSheet> {
                 itemBuilder: (ctx, index) {
                   final item = filtered[index];
                   return ListTile(
-                    title: Text(item.product.name, style: const TextStyle(fontWeight: FontWeight.w600)),
+                    title: Text(item.product.displayName, style: const TextStyle(fontWeight: FontWeight.w600)),
                     subtitle: Text(
                       isAm
                           ? 'ስቶክ: ${QuantityFormatter.formatDisplay(item.stockMilli)} ${item.product.unit}'

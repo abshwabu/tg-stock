@@ -489,6 +489,17 @@ class TelegramRouter
             $this->telegram->answerCallbackQuery($cqId);
             if ($id === 'start') {
                 $this->productHandler->startAddProduct($chatId, $user);
+            } elseif ($id === 'variants_start') {
+                $this->productHandler->startAddProduct($chatId, $user, null, true);
+            } elseif ($id === 'variants_enable') {
+                $state = $this->botState->get($chatId);
+                if ($state !== null) {
+                    $this->botState->next($chatId, 'unit', [
+                        'variants_mode' => true,
+                        'opening_stock_milli' => 0,
+                    ]);
+                    $this->productHandler->promptUnitSelection($chatId, $user?->language ?? 'am');
+                }
             } elseif ($id === 'skip_opening') {
                 $this->botState->next($chatId, 'unit', ['opening_stock_milli' => 0]);
                 $this->productHandler->promptUnitSelection($chatId, $user?->language ?? 'am');
@@ -504,13 +515,32 @@ class TelegramRouter
             } elseif ($id === 'skip_cost') {
                 $state = $this->botState->get($chatId);
                 if ($state !== null) {
-                    $this->productHandler->finalizeProductCreation($chatId, 0, $state->data, $user);
+                    if (!empty($state->data['variants_mode'])) {
+                        $this->productHandler->promptVariantsInput($chatId, 0, $state->data, $user);
+                    } else {
+                        $this->productHandler->finalizeProductCreation($chatId, 0, $state->data, $user);
+                    }
                 }
             } elseif ($id === 'confirm_loss') {
                 $state = $this->botState->get($chatId);
                 if ($state !== null && isset($state->data['pending_cost_cents'])) {
                     $costCents = (int) $state->data['pending_cost_cents'];
-                    $this->productHandler->finalizeProductCreation($chatId, $costCents, $state->data, $user);
+                    if (!empty($state->data['variants_mode'])) {
+                        $this->productHandler->promptVariantsInput($chatId, $costCents, $state->data, $user);
+                    } else {
+                        $this->productHandler->finalizeProductCreation($chatId, $costCents, $state->data, $user);
+                    }
+                }
+            } elseif ($id === 'variants_more') {
+                $state = $this->botState->get($chatId);
+                if ($state !== null) {
+                    $costCents = (int) ($state->data['cost_price_cents'] ?? 0);
+                    $this->productHandler->promptVariantsInput($chatId, $costCents, $state->data, $user);
+                }
+            } elseif ($id === 'variants_confirm') {
+                $state = $this->botState->get($chatId);
+                if ($state !== null) {
+                    $this->productHandler->finalizeVariantsCreation($chatId, $state->data, $user);
                 }
             } elseif ($id === 'retry_cost') {
                 $state = $this->botState->get($chatId);

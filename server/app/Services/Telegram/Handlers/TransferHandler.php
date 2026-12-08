@@ -195,7 +195,7 @@ class TransferHandler
             $stock = $this->ledger->stockOf($p, $data['from_location_id']);
             $stockStr = LedgerService::formatQty($stock);
             $rows[] = [
-                ['text' => "📦 {$p->name} ({$stockStr} {$p->unit})", 'callback_data' => "trans:prod:{$p->id}"],
+                ['text' => "📦 {$p->displayName()} ({$stockStr} {$p->unit})", 'callback_data' => "trans:prod:{$p->id}"],
             ];
         }
 
@@ -242,7 +242,7 @@ class TransferHandler
         app()->setLocale($locale);
 
         $data['product_id'] = $product->id;
-        $data['product_name'] = $product->name;
+        $data['product_name'] = $product->displayName();
         $data['unit'] = $product->unit;
 
         $fromLocId = $data['from_location_id'] ?? null;
@@ -258,12 +258,12 @@ class TransferHandler
         $text = $locale === 'en'
             ? "🚚 <b>New Inventory Transfer — Step 4/4</b>\n"
                 . "From: <b>{$fromName}</b> → To: <b>{$toName}</b>\n"
-                . "Product: <b>{$product->name}</b>\n"
+                . "Product: <b>{$product->displayName()}</b>\n"
                 . "Available stock at {$fromName}: <b>{$stockFormatted} {$product->unit}</b>\n\n"
                 . "⌨️ <b>Enter quantity to transfer</b> (e.g. 5 or 2.5):"
             : "🚚 <b>ዕቃ ማስተላለፍ — ደረጃ 4/4</b>\n"
                 . "መነሻ: <b>{$fromName}</b> → መዳረሻ: <b>{$toName}</b>\n"
-                . "ዕቃ: <b>{$product->name}</b>\n"
+                . "ዕቃ: <b>{$product->displayName()}</b>\n"
                 . "በ{$fromName} ያለው ስቶክ: <b>{$stockFormatted} {$product->unit}</b>\n\n"
                 . "⌨️ <b>የሚተላለፈውን ብዛት ይፃፉ</b> (ለምሳሌ 5 ወይም 2.5):";
 
@@ -540,7 +540,7 @@ class TransferHandler
         $this->botState->set($chatId, 'transfer_diff', 'await_diff_qty', [
             'transfer_id' => $transferId,
             'sent_qty' => $sentQty,
-            'product_name' => $product?->name,
+            'product_name' => $product?->displayName(),
             'unit' => $product?->unit,
             'from_location_id' => $out->location_id,
             'to_location_id' => $toLocId,
@@ -548,11 +548,11 @@ class TransferHandler
 
         $prompt = $locale === 'en'
             ? "✏️ <b>Enter Actual Quantity Received</b>\n"
-                . "Product: <b>{$product?->name}</b>\n"
+                . "Product: <b>{$product?->displayName()}</b>\n"
                 . "Sent Quantity: <b>{$sentQty} {$product?->unit}</b>\n\n"
                 . "⌨️ Type the quantity you physically received:"
             : "✏️ <b>ትክክለኛውን የተቀበሉትን ብዛት ያስገቡ</b>\n"
-                . "ዕቃ: <b>{$product?->name}</b>\n"
+                . "ዕቃ: <b>{$product?->displayName()}</b>\n"
                 . "የተላከው ብዛት: <b>{$sentQty} {$product?->unit}</b>\n\n"
                 . "⌨️ በእጅዎ የደረሰዎትን ትክክለኛ ብዛት ጽፈው ይላኩ:";
 

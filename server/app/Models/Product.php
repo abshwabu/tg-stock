@@ -22,6 +22,8 @@ class Product extends Model
         'id',
         'shop_id',
         'name',
+        'variant',
+        'variant_group_id',
         'sku',
         'unit',
         'kind',
@@ -64,6 +66,15 @@ class Product extends Model
     public function isConsumable(): bool
     {
         return ($this->kind ?? 'stockable') === 'consumable';
+    }
+
+    /**
+     * Return product name with variant suffix when present (e.g. "T-Shirt (Large)").
+     */
+    public function displayName(): string
+    {
+        $variant = trim((string) ($this->variant ?? ''));
+        return $variant !== '' ? "{$this->name} ({$variant})" : (string) $this->name;
     }
 
     protected static function booted(): void

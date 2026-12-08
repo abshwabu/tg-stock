@@ -95,13 +95,14 @@ class _SaleScreenState extends State<SaleScreen> {
     final list = _products.where((item) {
       if (q.isEmpty) return true;
       final nameMatches = item.product.name.toLowerCase().contains(q);
+      final variantMatches = item.product.variant?.toLowerCase().contains(q) ?? false;
       final skuMatches = item.product.sku?.toLowerCase().contains(q) ?? false;
-      return nameMatches || skuMatches;
+      return nameMatches || variantMatches || skuMatches;
     }).toList();
 
     list.sort((a, b) {
       if (_sortMode == ProductSortMode.alphabet) {
-        final nameCmp = a.product.name.toLowerCase().compareTo(b.product.name.toLowerCase());
+        final nameCmp = a.product.displayName.toLowerCase().compareTo(b.product.displayName.toLowerCase());
         if (nameCmp != 0) return nameCmp;
         final popA = _popularityMap[a.product.id] ?? const ProductPopularity();
         final popB = _popularityMap[b.product.id] ?? const ProductPopularity();
@@ -111,7 +112,7 @@ class _SaleScreenState extends State<SaleScreen> {
         final popB = _popularityMap[b.product.id] ?? const ProductPopularity();
         final popCmp = popB.compareTo(popA);
         if (popCmp != 0) return popCmp;
-        return a.product.name.toLowerCase().compareTo(b.product.name.toLowerCase());
+        return a.product.displayName.toLowerCase().compareTo(b.product.displayName.toLowerCase());
       }
     });
 
@@ -668,7 +669,7 @@ class _SaleScreenState extends State<SaleScreen> {
                                 final qtyDisplay = QuantityFormatter.formatDisplay(item.qtyMilli);
                                 return ListTile(
                                   contentPadding: EdgeInsets.zero,
-                                  title: Text(item.product.name, style: const TextStyle(fontWeight: FontWeight.bold)),
+                                  title: Text(item.product.displayName, style: const TextStyle(fontWeight: FontWeight.bold)),
                                   subtitle: Text(
                                     '$qtyDisplay ${item.product.unit} × ${MoneyFormatter.formatCents(item.unitPriceCents)}',
                                   ),
@@ -765,7 +766,7 @@ class _SaleScreenState extends State<SaleScreen> {
         children: [
           Expanded(
             child: Text(
-              p.name,
+              p.displayName,
               style: const TextStyle(fontWeight: FontWeight.w600),
             ),
           ),

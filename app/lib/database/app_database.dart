@@ -88,6 +88,8 @@ const defaultStarterCatalogWallets = [
 class Products extends Table {
   TextColumn get id => text()(); // UUIDv7
   TextColumn get name => text()();
+  TextColumn get variant => text().nullable()();
+  TextColumn get variantGroupId => text().nullable()();
   TextColumn get sku => text().nullable()();
   TextColumn get unit => text().withDefault(const Constant('pcs'))();
   TextColumn get kind => text().withDefault(
@@ -264,7 +266,7 @@ class AppDatabase extends _$AppDatabase {
   AppDatabase.inMemory() : super(NativeDatabase.memory());
 
   @override
-  int get schemaVersion => 4;
+  int get schemaVersion => 5;
 
   @override
   MigrationStrategy get migration => MigrationStrategy(
@@ -339,6 +341,11 @@ class AppDatabase extends _$AppDatabase {
 
         // 4. Seed default setting for block_sale_when_material_short
         await _seedDefaultSetting('block_sale_when_material_short', 'false');
+      }
+
+      if (from < 5) {
+        await m.addColumn(products, products.variant);
+        await m.addColumn(products, products.variantGroupId);
       }
 
       if (from < 3) {
@@ -598,6 +605,8 @@ class AppDatabase extends _$AppDatabase {
   Future<Product> createProduct({
     String? id,
     required String name,
+    String? variant,
+    String? variantGroupId,
     String? sku,
     String unit = 'pcs',
     String kind = 'stockable',
@@ -610,11 +619,15 @@ class AppDatabase extends _$AppDatabase {
   }) async {
     final prodId = id ?? UuidGenerator.v7();
     final nowMs = DateTime.now().toUtc().millisecondsSinceEpoch;
+    final cleanVariant = variant?.trim().isNotEmpty == true ? variant!.trim() : null;
+    final cleanGroupId = variantGroupId?.trim().isNotEmpty == true ? variantGroupId!.trim() : null;
 
     return transaction(() async {
       final product = Product(
         id: prodId,
         name: name,
+        variant: cleanVariant,
+        variantGroupId: cleanGroupId,
         sku: sku,
         unit: unit,
         kind: kind,
@@ -656,6 +669,8 @@ class AppDatabase extends _$AppDatabase {
       final payload = {
         'id': prodId,
         'name': name,
+        'variant': cleanVariant,
+        'variant_group_id': cleanGroupId,
         'sku': sku,
         'unit': unit,
         'kind': kind,
@@ -742,6 +757,8 @@ class AppDatabase extends _$AppDatabase {
       final payload = {
         'id': updated.id,
         'name': updated.name,
+        'variant': updated.variant,
+        'variant_group_id': updated.variantGroupId,
         'sku': updated.sku,
         'unit': updated.unit,
         'kind': updated.kind,
@@ -2129,6 +2146,13 @@ class ProductWithStock {
   bool get isLow =>
       isStockable &&
       stockMilli <= (product.lowStockAtMilli ?? 5000);
+}
+
+extension ProductDisplayExtension on Product {
+  String get displayName {
+    final v = variant?.trim() ?? '';
+    return v.isNotEmpty ? '$name ($v)' : name;
+  }
 }
 
 LazyDatabase _openConnection() {
