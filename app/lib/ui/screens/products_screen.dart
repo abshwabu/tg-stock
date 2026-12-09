@@ -238,8 +238,13 @@ class _ProductsScreenState extends State<ProductsScreen> {
     final isAm = Localizations.localeOf(context).languageCode == 'am';
     final title = isEdit ? (isAm ? 'ዕቃ አሻሽል' : 'Edit Item') : (isAm ? 'አዲስ ዕቃ መዝግብ' : 'Add Item');
 
-    final result = await showDialog<bool>(
+    final result = await showModalBottomSheet<bool>(
       context: context,
+      isScrollControlled: true,
+      useSafeArea: true,
+      shape: const RoundedRectangleBorder(
+        borderRadius: BorderRadius.vertical(top: Radius.circular(20)),
+      ),
       builder: (ctx) => StatefulBuilder(
         builder: (ctx, setDialogState) {
           final dlgIsAm = Localizations.localeOf(ctx).languageCode == 'am';
@@ -277,15 +282,53 @@ class _ProductsScreenState extends State<ProductsScreen> {
               ? ((marginCents * 100.0) / sellPriceCents).toStringAsFixed(1)
               : '0.0';
 
-          return AlertDialog(
-            title: Text(title),
-            content: SizedBox(
-              width: double.maxFinite,
-              child: SingleChildScrollView(
-                child: Column(
-                  mainAxisSize: MainAxisSize.min,
-                  crossAxisAlignment: CrossAxisAlignment.stretch,
-                  children: [
+          final bottomInset = MediaQuery.of(ctx).viewInsets.bottom;
+          final maxHeight = MediaQuery.of(ctx).size.height * 0.92;
+
+          return Padding(
+            padding: EdgeInsets.only(bottom: bottomInset),
+            child: ConstrainedBox(
+              constraints: BoxConstraints(maxHeight: maxHeight),
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  const SizedBox(height: 10),
+                  Center(
+                    child: Container(
+                      width: 40,
+                      height: 4,
+                      decoration: BoxDecoration(
+                        color: Theme.of(ctx).colorScheme.outlineVariant,
+                        borderRadius: BorderRadius.circular(2),
+                      ),
+                    ),
+                  ),
+                  Padding(
+                    padding: const EdgeInsets.fromLTRB(20, 10, 12, 6),
+                    child: Row(
+                      children: [
+                        Expanded(
+                          child: Text(
+                            title,
+                            style: const TextStyle(fontSize: 18, fontWeight: FontWeight.bold),
+                          ),
+                        ),
+                        IconButton(
+                          icon: const Icon(Icons.close),
+                          onPressed: () => Navigator.of(ctx).pop(false),
+                        ),
+                      ],
+                    ),
+                  ),
+                  const Divider(height: 1),
+                  Flexible(
+                    child: SingleChildScrollView(
+                      padding: const EdgeInsets.fromLTRB(20, 14, 20, 16),
+                      child: Column(
+                        mainAxisSize: MainAxisSize.min,
+                        crossAxisAlignment: CrossAxisAlignment.stretch,
+                        children: [
                     Text(
                       dlgIsAm ? 'ምን ዓይነት ዕቃ ነው የሚመዘግቡት?' : 'What are you adding?',
                       style: TextStyle(
@@ -296,10 +339,29 @@ class _ProductsScreenState extends State<ProductsScreen> {
                     ),
                     const SizedBox(height: 8),
                     SegmentedButton<String>(
+                      showSelectedIcon: false,
                       segments: [
-                        ButtonSegment(value: 'stockable', label: Text(dlgIsAm ? '📦 ዕቃ' : '📦 Product')),
-                        ButtonSegment(value: 'service', label: Text(dlgIsAm ? '🛠 አገልግሎት' : '🛠 Service')),
-                        ButtonSegment(value: 'consumable', label: Text(dlgIsAm ? '🧪 የተዘጋጀ' : '🧪 Consumable')),
+                        ButtonSegment(
+                          value: 'stockable',
+                          label: FittedBox(
+                            fit: BoxFit.scaleDown,
+                            child: Text(dlgIsAm ? '📦 ዕቃ' : '📦 Product', maxLines: 1),
+                          ),
+                        ),
+                        ButtonSegment(
+                          value: 'service',
+                          label: FittedBox(
+                            fit: BoxFit.scaleDown,
+                            child: Text(dlgIsAm ? '🛠 አገልግሎት' : '🛠 Service', maxLines: 1),
+                          ),
+                        ),
+                        ButtonSegment(
+                          value: 'consumable',
+                          label: FittedBox(
+                            fit: BoxFit.scaleDown,
+                            child: Text(dlgIsAm ? '🧪 የተዘጋጀ' : '🧪 Consumable', maxLines: 1),
+                          ),
+                        ),
                       ],
                       selected: {selectedKind},
                       onSelectionChanged: (newSelection) async {
@@ -440,19 +502,28 @@ class _ProductsScreenState extends State<ProductsScreen> {
                       ),
                       if (hasVat) ...[
                         SegmentedButton<String>(
+                          showSelectedIcon: false,
                           segments: [
                             ButtonSegment(
                               value: 'before_vat',
-                              label: Text(
-                                dlgIsAm ? 'ከቫት በፊት (+15%)' : 'Before VAT (+15%)',
-                                style: const TextStyle(fontSize: 12),
+                              label: FittedBox(
+                                fit: BoxFit.scaleDown,
+                                child: Text(
+                                  dlgIsAm ? 'ከቫት በፊት (+15%)' : 'Before VAT (+15%)',
+                                  maxLines: 1,
+                                  style: const TextStyle(fontSize: 12),
+                                ),
                               ),
                             ),
                             ButtonSegment(
                               value: 'with_vat',
-                              label: Text(
-                                dlgIsAm ? 'ከቫት ጋር (15%)' : 'With VAT (incl.)',
-                                style: const TextStyle(fontSize: 12),
+                              label: FittedBox(
+                                fit: BoxFit.scaleDown,
+                                child: Text(
+                                  dlgIsAm ? 'ከቫት ጋር (15%)' : 'With VAT (incl.)',
+                                  maxLines: 1,
+                                  style: const TextStyle(fontSize: 12),
+                                ),
                               ),
                             ),
                           ],
@@ -877,9 +948,21 @@ class _ProductsScreenState extends State<ProductsScreen> {
                 ),
               ),
             ),
-            actions: [
-              TextButton(onPressed: () => Navigator.of(ctx).pop(false), child: Text(dlgIsAm ? 'ሰርዝ' : 'Cancel')),
-              FilledButton(
+            const Divider(height: 1),
+            Padding(
+              padding: const EdgeInsets.fromLTRB(20, 12, 20, 16),
+              child: Row(
+                children: [
+                  Expanded(
+                    child: OutlinedButton(
+                      onPressed: () => Navigator.of(ctx).pop(false),
+                      child: Text(dlgIsAm ? 'ሰርዝ' : 'Cancel'),
+                    ),
+                  ),
+                  const SizedBox(width: 12),
+                  Expanded(
+                    flex: 2,
+                    child: FilledButton(
                 onPressed: () async {
                   if (nameCtrl.text.trim().isEmpty) return;
 
@@ -957,8 +1040,14 @@ class _ProductsScreenState extends State<ProductsScreen> {
                   Navigator.of(ctx).pop(true);
                 },
                 child: Text(isEdit ? (dlgIsAm ? 'አሻሽል' : 'Update') : (dlgIsAm ? 'መዝግብ' : 'Save')),
+                    ),
+                  ),
+                ],
               ),
-            ],
+            ),
+                ],
+              ),
+            ),
           );
         },
       ),
