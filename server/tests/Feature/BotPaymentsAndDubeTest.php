@@ -821,6 +821,51 @@ class BotPaymentsAndDubeTest extends TestCase
         }
     }
 
+    public function test_overdue_dube_reminder_is_sent_only_once_per_week_and_command_dispatches_overdue(): void
+    {
+        $nowMs = (int) (microtime(true) * 1000);
+        $customer = Customer::withoutGlobalScope(ShopScope::class)->create([
+            'id' => (string) Str::uuid7(),
+            'shop_id' => $this->shop->id,
+            'name' => 'Weekly Overdue Customer',
+            'phone' => '+251911666555',
+            'created_at_ms' => $nowMs,
+            'updated_at_ms' => $nowMs,
+        ]);
+
+        Sale::withoutGlobalScope(ShopScope::class)->create([
+            'id' => (string) Str::uuid7(),
+            'shop_id' => $this->shop->id,
+            'location_id' => $this->location->id,
+            'customer_id' => $customer->id,
+            'user_id' => $this->owner->id,
+            'total_cents' => 25000,
+            'due_date' => Carbon::now('Africa/Addis_Ababa')->subDays(10)->toDateString(),
+            'created_at_ms' => $nowMs,
+            'updated_at_ms' => $nowMs,
+        ]);
+
+        $this->shop->dube_reminder_last_sent_date = null;
+        $this->shop->save();
+
+        $dailyService = app(DailySummaryService::class);
+        $day0 = Carbon::now('Africa/Addis_Ababa')->startOfDay()->addHours(10);
+        $day3 = $day0->copy()->addDays(3);
+        $day7 = $day0->copy()->addDays(7);
+
+        // Day 0: sends
+        $this->assertTrue($dailyService->sendDubeRemindersForShop($this->shop, $day0->toDateString()));
+        // Day 3 (< 7 days): skipped
+        $this->assertFalse($dailyService->sendDubeRemindersForShop($this->shop->fresh(), $day3->toDateString()));
+        // Day 7 (>= 7 days): sends again
+        $this->assertTrue($dailyService->sendDubeRemindersForShop($this->shop->fresh(), $day7->toDateString()));
+
+        // Artisan command with --force dispatches immediately for already-overdue shops
+        $this->artisan('bot:dube-overdue --force')
+            ->expectsOutputToContain('Overdue Dube notifications sent for 1 shop(s).')
+            ->assertExitCode(0);
+    }
+
     public function test_dube_sale_rejects_missing_customer_or_missing_due_date(): void
     {
         $saleHandler = app(\App\Services\Telegram\Handlers\SaleHandler::class);

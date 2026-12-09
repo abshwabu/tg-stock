@@ -52,10 +52,9 @@ class DailySummaryService
                 }
             }
 
-            // 2. Process dube due reminders (morning schedule, independent of evening summary time)
-            if ($shop->dube_reminder_last_sent_date !== $todayDate) {
-                $targetTime = '09:00';
-                if ($now->format('H:i') >= $targetTime) {
+            // 2. Process dube due reminders (morning schedule, at most once every 7 days)
+            if ($this->shouldSendWeeklyDubeReminder($shop, $now)) {
+                if ($now->format('H:i') >= '09:00') {
                     if ($this->sendDubeRemindersForShop($shop, $todayDate)) {
                         $sentCount++;
                     }
@@ -227,7 +226,7 @@ class DailySummaryService
         $targetDate = $date ? Carbon::parse($date, $tz) : Carbon::now($tz);
         $dateStr = $targetDate->format('Y-m-d');
 
-        if (!$force && $shop->dube_reminder_last_sent_date === $dateStr) {
+        if (!$force && !$this->shouldSendWeeklyDubeReminder($shop, $targetDate)) {
             return false;
         }
 
@@ -330,5 +329,49 @@ class DailySummaryService
         $shop->save();
 
         return true;
+    }
+
+    /**
+     * Check whether enough time (>= 7 days) has elapsed since the last Dube reminder.
+     */
+    public function shouldSendWeeklyDubeReminder(Shop $shop, Carbon $targetDate): bool
+    {
+        if (empty($shop->dube_reminder_last_sent_date)) {
+            return true;
+        }
+
+        $tz = $shop->timezone ?: 'Africa/Addis_Ababa';
+        $lastSent = Carbon::parse($shop->dube_reminder_last_sent_date, $tz)->startOfDay();
+        $targetDay = $targetDate->copy()->timezone($tz)->startOfDay();
+
+        return $lastSent->diffInDays($targetDay, false) >= 7;
+    }
+
+    /**
+     * Send overdue Dube notifications immediately for all shops that have overdue Dubes.
+     */
+    public function sendOverdueNotificationsNow(bool $force = false): int
+    {
+        $sentCount = 0;
+        foreach (Shop::all() as $shop) {
+            $tz = $shop->timezone ?: 'Africa/Addis_Ababa';
+            $now = Carbon::now($tz);
+            $dateStr = $now->format('Y-m-d');
+
+            if (!$force && !$this->shouldSendWeeklyDubeReminder($shop, $now)) {
+                continue;
+            }
+
+            $overdueList = $this->reportService->overdueList($shop, $dateStr);
+            if ($overdueList->isEmpty()) {
+                continue;
+            }
+
+            if ($this->sendDubeRemindersForShop($shop, $dateStr, true)) {
+                $sentCount++;
+            }
+        }
+
+        return $sentCount;
     }
 }
