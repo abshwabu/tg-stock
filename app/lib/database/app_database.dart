@@ -685,20 +685,20 @@ class AppDatabase extends _$AppDatabase {
         }
       }
 
-      final payload = {
+      final payload = <String, dynamic>{
         'id': prodId,
         'name': name,
-        'variant': cleanVariant,
-        'variant_group_id': cleanGroupId,
+        if (cleanVariant != null) 'variant': cleanVariant,
+        if (cleanGroupId != null) 'variant_group_id': cleanGroupId,
         'sku': sku,
         'unit': unit,
         'kind': kind,
         'cost_price_cents': costPriceCents,
         'sell_price_cents': sellPriceCents,
         'ask_price': askPrice,
-        'has_vat': hasVat,
-        'vat_mode': vatMode,
-        'vat_cents': hasVat ? vatCents : 0,
+        if (hasVat) 'has_vat': hasVat,
+        if (hasVat) 'vat_mode': vatMode,
+        if (hasVat) 'vat_cents': vatCents,
         'materials': wireMaterials,
         'kind_changed_at': kindChangedAtMs,
         'low_stock_at': lowStockAtMilli != null
@@ -776,20 +776,22 @@ class AppDatabase extends _$AppDatabase {
         }
       }
 
-      final payload = {
+      final payload = <String, dynamic>{
         'id': updated.id,
         'name': updated.name,
-        'variant': updated.variant,
-        'variant_group_id': updated.variantGroupId,
+        if (updated.variant != null && updated.variant!.trim().isNotEmpty)
+          'variant': updated.variant,
+        if (updated.variantGroupId != null && updated.variantGroupId!.trim().isNotEmpty)
+          'variant_group_id': updated.variantGroupId,
         'sku': updated.sku,
         'unit': updated.unit,
         'kind': updated.kind,
         'cost_price_cents': updated.costPriceCents,
         'sell_price_cents': updated.sellPriceCents,
         'ask_price': updated.askPrice,
-        'has_vat': updated.hasVat,
-        'vat_mode': updated.vatMode,
-        'vat_cents': updated.hasVat ? updated.vatCents : 0,
+        if (updated.hasVat) 'has_vat': updated.hasVat,
+        if (updated.hasVat) 'vat_mode': updated.vatMode,
+        if (updated.hasVat) 'vat_cents': updated.vatCents,
         'materials': wireMaterials,
         'kind_changed_at': updated.kindChangedAtMs,
         'low_stock_at': updated.lowStockAtMilli != null
@@ -931,7 +933,7 @@ class AppDatabase extends _$AppDatabase {
 
       await into(movements).insert(movement, mode: InsertMode.insertOrIgnore);
 
-      final payload = {
+      final payload = <String, dynamic>{
         'id': movId,
         'product_id': productId,
         'location_id': resolvedLocId,
@@ -942,7 +944,7 @@ class AppDatabase extends _$AppDatabase {
         'tracks_stock': tracksStock,
         'qty': QuantityFormatter.toWireQty(qtyMilli),
         'unit_price_cents': unitPriceCents,
-        'vat_cents': vatCents,
+        if (vatCents != 0) 'vat_cents': vatCents,
         'note': note,
         'created_at': nowMs,
       };

@@ -817,6 +817,8 @@ class LedgerRepository {
     await licenseGate?.assertCanWriteSale();
 
     final targetLocId = locationId ?? await getActiveLocationId();
+    final locEnabled = await getLocationsEnabled();
+    final stockCheckLocId = locEnabled ? targetLocId : null;
     final allowNegative = await getAllowNegativeStock();
     final blockWhenShort = await getBlockSaleWhenMaterialShort();
 
@@ -824,7 +826,7 @@ class LedgerRepository {
     for (final item in items) {
       if (item.product.kind == 'stockable') {
         if (!allowNegative) {
-          final currentStock = await stockOf(item.product.id, locationId: targetLocId);
+          final currentStock = await stockOf(item.product.id, locationId: stockCheckLocId);
           if (currentStock < item.qtyMilli) {
             throw InsufficientStockException(
               productId: item.product.id,
@@ -838,7 +840,7 @@ class LedgerRepository {
         final mats = await getProductMaterials(item.product.id);
         for (final mat in mats) {
           final requiredQty = ((mat.qtyMilli * item.qtyMilli) / 1000.0).round();
-          final matStock = await stockOf(mat.materialProductId, locationId: targetLocId);
+          final matStock = await stockOf(mat.materialProductId, locationId: stockCheckLocId);
           if (blockWhenShort && matStock < requiredQty) {
             final matProd = await getProduct(mat.materialProductId);
             throw InsufficientStockException(
@@ -2465,6 +2467,8 @@ class LedgerRepository {
     }
 
     final targetLocId = locationId ?? await getActiveLocationId();
+    final locEnabled = await getLocationsEnabled();
+    final stockCheckLocId = locEnabled ? targetLocId : null;
     final allowNegative = await getAllowNegativeStock();
     final blockWhenShort = await getBlockSaleWhenMaterialShort();
 
@@ -2472,7 +2476,7 @@ class LedgerRepository {
     for (final item in items) {
       if (item.product.kind == 'stockable') {
         if (!allowNegative) {
-          final currentStock = await stockOf(item.product.id, locationId: targetLocId);
+          final currentStock = await stockOf(item.product.id, locationId: stockCheckLocId);
           if (currentStock < item.qtyMilli) {
             throw InsufficientStockException(
               productId: item.product.id,
@@ -2486,7 +2490,7 @@ class LedgerRepository {
         final mats = await getProductMaterials(item.product.id);
         for (final mat in mats) {
           final requiredQty = ((mat.qtyMilli * item.qtyMilli) / 1000.0).round();
-          final matStock = await stockOf(mat.materialProductId, locationId: targetLocId);
+          final matStock = await stockOf(mat.materialProductId, locationId: stockCheckLocId);
           if (blockWhenShort && matStock < requiredQty) {
             final matProd = await getProduct(mat.materialProductId);
             throw InsufficientStockException(
@@ -2696,11 +2700,13 @@ class LedgerRepository {
 
     // If items are provided, validate stock constraints
     if (items.isNotEmpty) {
+      final locEnabled = await getLocationsEnabled();
+      final stockCheckLocId = locEnabled ? targetLocId : null;
       final allowNegative = await getAllowNegativeStock();
       final blockWhenShort = await getBlockSaleWhenMaterialShort();
       for (final item in items) {
         if (item.product.kind == 'stockable' && !allowNegative) {
-          final currentStock = await stockOf(item.product.id, locationId: targetLocId);
+          final currentStock = await stockOf(item.product.id, locationId: stockCheckLocId);
           if (currentStock < item.qtyMilli) {
             throw InsufficientStockException(
               productId: item.product.id,
@@ -2713,7 +2719,7 @@ class LedgerRepository {
           final mats = await getProductMaterials(item.product.id);
           for (final mat in mats) {
             final requiredQty = ((mat.qtyMilli * item.qtyMilli) / 1000.0).round();
-            final matStock = await stockOf(mat.materialProductId, locationId: targetLocId);
+            final matStock = await stockOf(mat.materialProductId, locationId: stockCheckLocId);
             if (blockWhenShort && matStock < requiredQty) {
               final matProd = await getProduct(mat.materialProductId);
               throw InsufficientStockException(

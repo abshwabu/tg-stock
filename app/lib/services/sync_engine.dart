@@ -220,6 +220,19 @@ class SyncEngine {
 
         for (final item in outboxBatch) {
           final data = jsonDecode(item.payloadJson) as Map<String, dynamic>;
+          // Keep outbox payloads backward-compatible with older server schemas
+          if (item.entity == 'movement' && (data['vat_cents'] == 0 || data['vat_cents'] == null)) {
+            data.remove('vat_cents');
+          }
+          if (item.entity == 'product') {
+            if (data['variant'] == null) data.remove('variant');
+            if (data['variant_group_id'] == null) data.remove('variant_group_id');
+            if (data['has_vat'] != true) {
+              data.remove('has_vat');
+              data.remove('vat_mode');
+              data.remove('vat_cents');
+            }
+          }
           // Ensure legacy or offline bank/wallet payments provide a valid provider_key
           if (item.entity == 'payment') {
             final method = data['method'] as String?;
@@ -798,6 +811,29 @@ class SyncEngine {
       await db
           .into(db.locations)
           .insert(location, mode: InsertMode.insertOrReplace);
+
+      // If the server sent a default location, reconcile any locally-seeded default location
+      // so movements created offline before pairing don't stay split across two "Main" UUIDs.
+      if (isDefault && isActive) {
+        final otherDefaults = await (db.select(db.locations)
+              ..where((l) => l.isDefault.equals(true) & l.id.equals(locId).not()))
+            .get();
+        for (final oldLoc in otherDefaults) {
+          await db.customStatement(
+            'UPDATE movements SET location_id = ? WHERE location_id = ?;',
+            [locId, oldLoc.id],
+          );
+          await db.customStatement(
+            'UPDATE sales SET location_id = ? WHERE location_id = ?;',
+            [locId, oldLoc.id],
+          );
+          await db.customStatement(
+            "UPDATE app_settings SET value = ? WHERE key = 'device_location_id' AND value = ?;",
+            [locId, oldLoc.id],
+          );
+          await (db.delete(db.locations)..where((l) => l.id.equals(oldLoc.id))).go();
+        }
+      }
       return;
     }
 
