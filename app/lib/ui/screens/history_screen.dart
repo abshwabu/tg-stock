@@ -3,12 +3,14 @@ import 'dart:async';
 import 'package:flutter/material.dart';
 import 'package:intl/intl.dart';
 
+import '../../database/app_database.dart';
 import '../../repositories/ledger_repository.dart';
 import '../../services/backup_service.dart';
 import '../../utils/money_formatter.dart';
 import '../../utils/quantity_formatter.dart';
 import '../theme.dart';
 import '../widgets/empty_state_widget.dart';
+import 'receipt_screen.dart';
 import 'sale_screen.dart';
 
 class HistoryScreen extends StatefulWidget {
@@ -62,6 +64,50 @@ class _HistoryScreenState extends State<HistoryScreen> with SingleTickerProvider
         _isLoadingSales = false;
       });
     }
+  }
+
+  void _openReceipt(SaleWithDetails details) {
+    Navigator.of(context).push(
+      MaterialPageRoute(
+        builder: (ctx) => ReceiptScreen(
+          repository: widget.repository,
+          saleDetails: details,
+        ),
+      ),
+    );
+  }
+
+  Future<void> _openReceiptForMovement(MovementWithProduct item) async {
+    final saleId = item.movement.saleId;
+    if (saleId != null) {
+      var match = _salesList.where((s) => s.sale.id == saleId).firstOrNull;
+      if (match == null) {
+        final fresh = await widget.repository.listSalesWithDetails();
+        match = fresh.where((s) => s.sale.id == saleId).firstOrNull;
+      }
+      if (match != null && mounted) {
+        _openReceipt(match);
+        return;
+      }
+    }
+    if (!mounted) return;
+    final lineTotal = ((item.movement.qtyMilli.abs() * item.movement.unitPriceCents) + 500) ~/ 1000;
+    final fallbackDetails = SaleWithDetails(
+      sale: Sale(
+        id: item.movement.saleId ?? item.movement.id,
+        locationId: item.movement.locationId,
+        totalCents: lineTotal,
+        createdAtMs: item.movement.createdAtMs,
+        updatedAtMs: item.movement.createdAtMs,
+        legacy: true,
+      ),
+      items: [item],
+      payments: const [],
+      remainingBalanceCents: 0,
+      statusBadge: 'Paid',
+      primaryMethod: 'Cash',
+    );
+    _openReceipt(fallbackDetails);
   }
 
   Future<void> _undoSale(SaleWithDetails saleWithDetails) async {
@@ -387,8 +433,11 @@ class _HistoryScreenState extends State<HistoryScreen> with SingleTickerProvider
           return Card(
             elevation: 1,
             shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
-            child: Padding(
-              padding: const EdgeInsets.all(12),
+            child: InkWell(
+              borderRadius: BorderRadius.circular(10),
+              onTap: () => _openReceipt(s),
+              child: Padding(
+                padding: const EdgeInsets.all(12),
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
@@ -459,6 +508,7 @@ class _HistoryScreenState extends State<HistoryScreen> with SingleTickerProvider
                     ],
                   ),
                 ],
+              ),
               ),
             ),
           );
@@ -630,24 +680,27 @@ class _HistoryScreenState extends State<HistoryScreen> with SingleTickerProvider
 
                         return Card(
                           shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(8)),
-                          child: Padding(
-                            padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
-                            child: Row(
-                              children: [
-                                CircleAvatar(
-                                  radius: 18,
-                                  backgroundColor: iconColor.withValues(alpha: 0.15),
-                                  child: Icon(iconData, size: 18, color: iconColor),
-                                ),
-                                const SizedBox(width: 12),
-                                Expanded(
-                                  child: Column(
-                                    crossAxisAlignment: CrossAxisAlignment.start,
-                                    children: [
-                                      Text(
-                                        p?.name ?? 'Deleted Product',
-                                        style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 14.5),
-                                      ),
+                          child: InkWell(
+                            borderRadius: BorderRadius.circular(8),
+                            onTap: m.type == 'sale' ? () => _openReceiptForMovement(item) : null,
+                            child: Padding(
+                              padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+                              child: Row(
+                                children: [
+                                  CircleAvatar(
+                                    radius: 18,
+                                    backgroundColor: iconColor.withValues(alpha: 0.15),
+                                    child: Icon(iconData, size: 18, color: iconColor),
+                                  ),
+                                  const SizedBox(width: 12),
+                                  Expanded(
+                                    child: Column(
+                                      crossAxisAlignment: CrossAxisAlignment.start,
+                                      children: [
+                                        Text(
+                                          p?.displayName ?? 'Deleted Product',
+                                          style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 14.5),
+                                        ),
                                       const SizedBox(height: 2),
                                       Text(
                                         '$dateStr${m.note != null ? " • ${m.note}" : ""}',
@@ -685,6 +738,7 @@ class _HistoryScreenState extends State<HistoryScreen> with SingleTickerProvider
                                   ],
                                 ),
                               ],
+                            ),
                             ),
                           ),
                         );
