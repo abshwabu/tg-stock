@@ -775,6 +775,52 @@ class BotPaymentsAndDubeTest extends TestCase
         $this->assertFalse($sumSent2);
     }
 
+    public function test_process_due_summaries_sends_overdue_dube_notification_in_morning_with_action_button(): void
+    {
+        $nowMs = (int) (microtime(true) * 1000);
+        $customer = Customer::withoutGlobalScope(ShopScope::class)->create([
+            'id' => (string) Str::uuid7(),
+            'shop_id' => $this->shop->id,
+            'name' => 'Overdue Customer',
+            'phone' => '+251911777888',
+            'created_at_ms' => $nowMs,
+            'updated_at_ms' => $nowMs,
+        ]);
+
+        Sale::withoutGlobalScope(ShopScope::class)->create([
+            'id' => (string) Str::uuid7(),
+            'shop_id' => $this->shop->id,
+            'location_id' => $this->location->id,
+            'customer_id' => $customer->id,
+            'user_id' => $this->owner->id,
+            'total_cents' => 30000,
+            'due_date' => Carbon::now('Africa/Addis_Ababa')->subDays(3)->toDateString(),
+            'created_at_ms' => (int) (microtime(true) * 1000),
+            'updated_at_ms' => (int) (microtime(true) * 1000),
+        ]);
+
+        // Set evening summary time to 20:00 and freeze time at 10:00 AM
+        $this->shop->daily_summary_time = '20:00';
+        $this->shop->dube_reminder_last_sent_date = null;
+        $this->shop->save();
+
+        Carbon::setTestNow(Carbon::now('Africa/Addis_Ababa')->setTime(10, 0, 0));
+        try {
+            $dailyService = app(DailySummaryService::class);
+            $count = $dailyService->processDueSummaries();
+            $this->assertGreaterThanOrEqual(1, $count);
+
+            Http::assertSent(function ($request) {
+                $body = $request->data();
+                return str_contains($request->url(), 'sendMessage')
+                    && str_contains((string) ($body['text'] ?? ''), 'Overdue Customer')
+                    && isset($body['reply_markup']);
+            });
+        } finally {
+            Carbon::setTestNow();
+        }
+    }
+
     public function test_dube_sale_rejects_missing_customer_or_missing_due_date(): void
     {
         $saleHandler = app(\App\Services\Telegram\Handlers\SaleHandler::class);

@@ -12,6 +12,7 @@ use App\Models\Shop;
 use App\Models\User;
 use App\Scopes\ShopScope;
 use App\Services\Telegram\TelegramClient;
+use App\Services\Telegram\TelegramUi;
 use App\Support\EthiopicCalendar;
 use Carbon\Carbon;
 use Illuminate\Support\Facades\DB;
@@ -51,11 +52,13 @@ class DailySummaryService
                 }
             }
 
-            // 2. Process dube due reminders
+            // 2. Process dube due reminders (morning schedule, independent of evening summary time)
             if ($shop->dube_reminder_last_sent_date !== $todayDate) {
-                $targetTime = $shop->daily_summary_time ?: '09:00';
+                $targetTime = '09:00';
                 if ($now->format('H:i') >= $targetTime) {
-                    $this->sendDubeRemindersForShop($shop, $todayDate);
+                    if ($this->sendDubeRemindersForShop($shop, $todayDate)) {
+                        $sentCount++;
+                    }
                 }
             }
         }
@@ -309,7 +312,18 @@ class DailySummaryService
                     . ($dueTodayText ?: "  (ምንም የለም)\n");
             }
 
-            $this->telegram->sendMessage($recipient->telegram_id, $msg);
+            $keyboard = TelegramUi::inlineKeyboard([
+                [
+                    [
+                        'text' => $locale === 'en' ? '📒 View Dube & Collect' : '📒 ዱቤዎችን ይመልከቱ',
+                        'callback_data' => 'dube:page:1',
+                    ],
+                ],
+            ]);
+
+            $this->telegram->sendMessage($recipient->telegram_id, $msg, [
+                'reply_markup' => $keyboard,
+            ]);
         }
 
         $shop->dube_reminder_last_sent_date = $dateStr;
