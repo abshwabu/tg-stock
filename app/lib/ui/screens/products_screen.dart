@@ -372,8 +372,9 @@ class _ProductsScreenState extends State<ProductsScreen> {
                                   final picker = ImagePicker();
                                   final picked = await picker.pickImage(
                                     source: ImageSource.gallery,
-                                    maxWidth: 1024,
-                                    imageQuality: 85,
+                                    maxWidth: 800,
+                                    maxHeight: 800,
+                                    imageQuality: 80,
                                   );
                                   if (picked != null) {
                                     setDialogState(() {
@@ -391,8 +392,9 @@ class _ProductsScreenState extends State<ProductsScreen> {
                                   final picker = ImagePicker();
                                   final picked = await picker.pickImage(
                                     source: ImageSource.camera,
-                                    maxWidth: 1024,
-                                    imageQuality: 85,
+                                    maxWidth: 800,
+                                    maxHeight: 800,
+                                    imageQuality: 80,
                                   );
                                   if (picked != null) {
                                     setDialogState(() {
