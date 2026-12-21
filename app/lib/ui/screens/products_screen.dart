@@ -1,11 +1,14 @@
 import 'dart:async';
+import 'dart:io';
 
 import 'package:drift/drift.dart' show Value;
 import 'package:flutter/material.dart';
+import 'package:image_picker/image_picker.dart';
 
 import '../../database/app_database.dart';
 import '../../repositories/ledger_repository.dart';
 import '../../services/demo_data_service.dart';
+import '../../services/product_image_service.dart';
 import '../../utils/money_formatter.dart';
 import '../../utils/quantity_formatter.dart';
 import '../theme.dart';
@@ -212,6 +215,11 @@ class _ProductsScreenState extends State<ProductsScreen> {
     final openingStockCtrl = TextEditingController(text: '0');
     final List<_VariantDraft> variantDrafts = [];
 
+    // Optional local-only product image (never synced to server)
+    File? selectedImageFile = isEdit ? await ProductImageService.getImageFile(existing.id) : null;
+    bool imageRemoved = false;
+    bool imageChanged = false;
+
     // Load existing materials if consumable
     List<({Product materialProduct, int qtyMilli})> materials = [];
     if (isEdit && selectedKind == 'consumable') {
@@ -329,6 +337,95 @@ class _ProductsScreenState extends State<ProductsScreen> {
                         mainAxisSize: MainAxisSize.min,
                         crossAxisAlignment: CrossAxisAlignment.stretch,
                         children: [
+                    // Optional local-only product image picker
+                    Row(
+                      children: [
+                        Container(
+                          width: 64,
+                          height: 64,
+                          decoration: BoxDecoration(
+                            color: Theme.of(ctx).colorScheme.surfaceContainerHighest,
+                            borderRadius: BorderRadius.circular(12),
+                            border: Border.all(
+                              color: Theme.of(ctx).colorScheme.outlineVariant,
+                            ),
+                          ),
+                          clipBehavior: Clip.antiAlias,
+                          child: selectedImageFile != null
+                              ? Image.file(
+                                  selectedImageFile!,
+                                  fit: BoxFit.cover,
+                                )
+                              : Icon(
+                                  Icons.image_outlined,
+                                  color: Theme.of(ctx).colorScheme.onSurfaceVariant,
+                                ),
+                        ),
+                        const SizedBox(width: 12),
+                        Expanded(
+                          child: Wrap(
+                            spacing: 8,
+                            runSpacing: 6,
+                            children: [
+                              OutlinedButton.icon(
+                                onPressed: () async {
+                                  final picker = ImagePicker();
+                                  final picked = await picker.pickImage(
+                                    source: ImageSource.gallery,
+                                    maxWidth: 1024,
+                                    imageQuality: 85,
+                                  );
+                                  if (picked != null) {
+                                    setDialogState(() {
+                                      selectedImageFile = File(picked.path);
+                                      imageRemoved = false;
+                                      imageChanged = true;
+                                    });
+                                  }
+                                },
+                                icon: const Icon(Icons.photo_library_outlined, size: 16),
+                                label: Text(dlgIsAm ? 'ፎቶ' : 'Photo'),
+                              ),
+                              OutlinedButton.icon(
+                                onPressed: () async {
+                                  final picker = ImagePicker();
+                                  final picked = await picker.pickImage(
+                                    source: ImageSource.camera,
+                                    maxWidth: 1024,
+                                    imageQuality: 85,
+                                  );
+                                  if (picked != null) {
+                                    setDialogState(() {
+                                      selectedImageFile = File(picked.path);
+                                      imageRemoved = false;
+                                      imageChanged = true;
+                                    });
+                                  }
+                                },
+                                icon: const Icon(Icons.camera_alt_outlined, size: 16),
+                                label: Text(dlgIsAm ? 'ካሜራ' : 'Camera'),
+                              ),
+                              if (selectedImageFile != null)
+                                TextButton.icon(
+                                  onPressed: () {
+                                    setDialogState(() {
+                                      selectedImageFile = null;
+                                      imageRemoved = true;
+                                      imageChanged = false;
+                                    });
+                                  },
+                                  icon: Icon(Icons.delete_outline, size: 16, color: Colors.red.shade700),
+                                  label: Text(
+                                    dlgIsAm ? 'አስወግድ' : 'Remove',
+                                    style: TextStyle(color: Colors.red.shade700),
+                                  ),
+                                ),
+                            ],
+                          ),
+                        ),
+                      ],
+                    ),
+                    const SizedBox(height: 14),
                     Text(
                       dlgIsAm ? 'ምን ዓይነት ዕቃ ነው የሚመዘግቡት?' : 'What are you adding?',
                       style: TextStyle(
@@ -1094,6 +1191,11 @@ class _ProductsScreenState extends State<ProductsScreen> {
             vatCents: finalVatCents,
           );
           await widget.repository.updateProduct(updated, materials: materialPayload);
+          if (imageRemoved) {
+            await ProductImageService.deleteImage(existing.id);
+          } else if (imageChanged && selectedImageFile != null) {
+            await ProductImageService.saveImage(existing.id, selectedImageFile!);
+          }
         } else {
           final validVariants = variantDrafts
               .where((v) => v.variantCtrl.text.trim().isNotEmpty)
@@ -1127,7 +1229,7 @@ class _ProductsScreenState extends State<ProductsScreen> {
             );
           } else {
             final openingMilli = QuantityFormatter.parseQty(openingStockCtrl.text);
-            await widget.repository.createProduct(
+            final created = await widget.repository.createProduct(
               name: name,
               sku: sku,
               unit: unit,
@@ -1142,6 +1244,9 @@ class _ProductsScreenState extends State<ProductsScreen> {
               vatCents: finalVatCents,
               materials: materialPayload,
             );
+            if (imageChanged && selectedImageFile != null) {
+              await ProductImageService.saveImage(created.id, selectedImageFile!);
+            }
           }
         }
 

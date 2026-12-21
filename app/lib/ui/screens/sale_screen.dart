@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:io';
 
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
@@ -6,6 +7,7 @@ import 'package:flutter/services.dart';
 import '../../database/app_database.dart';
 import '../../repositories/ledger_repository.dart';
 import '../../services/notification_service.dart';
+import '../../services/product_image_service.dart';
 import '../../utils/money_formatter.dart';
 import '../../utils/quantity_formatter.dart';
 import '../theme.dart';
@@ -123,6 +125,7 @@ class _SaleScreenState extends State<SaleScreen> {
     final isService = product.kind == 'service';
     final isConsumable = product.kind == 'consumable';
     final currentStock = isService ? 0 : await widget.repository.stockOf(product.id, locationId: _activeLocation?.id);
+    final File? productImage = await ProductImageService.getImageFile(product.id);
     int qtyMilli = 1000; // default 1 unit
     int priceCents = product.sellPriceCents;
 
@@ -185,6 +188,18 @@ class _SaleScreenState extends State<SaleScreen> {
               mainAxisSize: MainAxisSize.min,
               crossAxisAlignment: CrossAxisAlignment.stretch,
               children: [
+                if (productImage != null) ...[
+                  ClipRRect(
+                    borderRadius: BorderRadius.circular(12),
+                    child: Image.file(
+                      productImage,
+                      height: 160,
+                      width: double.infinity,
+                      fit: BoxFit.cover,
+                    ),
+                  ),
+                  const SizedBox(height: 12),
+                ],
                 Row(
                   mainAxisAlignment: MainAxisAlignment.spaceBetween,
                   children: [
