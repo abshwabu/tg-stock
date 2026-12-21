@@ -187,36 +187,99 @@ class BackupService {
     }
   }
 
-  /// Restores a validated backup file, overwriting local database tables.
-  Future<void> restoreBackup(File sourceFile) async {
-    final isValid = await validateBackupFile(sourceFile);
-    if (!isValid) {
-      throw InvalidBackupException(
-        'The selected file is not a valid or compatible Inventory SQLite database.',
-      );
+  /// Restores a validated backup file into the active local database without
+  /// closing the running Drift connection (prevents UI freezes / crashes).
+  Future<void> restoreBackup(File sourceFile, {bool skipValidation = false}) async {
+    if (!skipValidation) {
+      final isValid = await validateBackupFile(sourceFile);
+      if (!isValid) {
+        throw InvalidBackupException(
+          'The selected file is not a valid or compatible Inventory SQLite database.',
+        );
+      }
     }
 
-    final dbFile = await getDatabaseFile();
+    // Copy to a temporary location so ATTACH never modifies the user's backup file
+    final tempDir = await getTemporaryDirectory();
+    final tempCopy = File(
+      p.join(tempDir.path, 'restore_${DateTime.now().millisecondsSinceEpoch}.db'),
+    );
+    await sourceFile.copy(tempCopy.path);
 
-    // Close the current active database connection before replacing the file
-    await db.close();
+    var attached = false;
+    try {
+      final escapedPath = tempCopy.path.replaceAll("'", "''");
+      await db.customStatement("ATTACH DATABASE '$escapedPath' AS restore_src;");
+      attached = true;
 
-    // Copy backup over current database
-    await sourceFile.copy(dbFile.path);
+      final mainTablesRows = await db.customSelect(
+        "SELECT name FROM main.sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%';",
+      ).get();
+      final backupTablesRows = await db.customSelect(
+        "SELECT name FROM restore_src.sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%';",
+      ).get();
 
-    // Remove any stale WAL/SHM journal files
-    final walFile = File('${dbFile.path}-wal');
-    if (await walFile.exists()) {
+      final backupTables = backupTablesRows
+          .map((r) => r.read<String>('name'))
+          .toSet();
+      final commonTables = mainTablesRows
+          .map((r) => r.read<String>('name'))
+          .where((name) => backupTables.contains(name))
+          .toList();
+
+      if (!commonTables.contains('products') || !commonTables.contains('movements')) {
+        throw InvalidBackupException(
+          'The selected backup is missing required tables (products, movements).',
+        );
+      }
+
+      // Build column intersection for each table so older/newer schemas restore cleanly
+      final tableColumns = <String, List<String>>{};
+      for (final table in commonTables) {
+        final mainColsRows = await db.customSelect(
+          'PRAGMA main.table_info("$table");',
+        ).get();
+        final backupColsRows = await db.customSelect(
+          'PRAGMA restore_src.table_info("$table");',
+        ).get();
+        final backupCols = backupColsRows
+            .map((r) => r.read<String>('name'))
+            .toSet();
+        final cols = mainColsRows
+            .map((r) => r.read<String>('name'))
+            .where((c) => backupCols.contains(c))
+            .toList();
+        if (cols.isNotEmpty) {
+          tableColumns[table] = cols;
+        }
+      }
+
+      await db.customStatement('PRAGMA foreign_keys = OFF;');
       try {
-        await walFile.delete();
-      } catch (_) {}
-    }
-
-    final shmFile = File('${dbFile.path}-shm');
-    if (await shmFile.exists()) {
-      try {
-        await shmFile.delete();
-      } catch (_) {}
+        await db.transaction(() async {
+          for (final entry in tableColumns.entries) {
+            final table = entry.key;
+            final colsSql = entry.value.map((c) => '"$c"').join(', ');
+            await db.customStatement('DELETE FROM main."$table";');
+            await db.customStatement(
+              'INSERT INTO main."$table" ($colsSql) SELECT $colsSql FROM restore_src."$table";',
+            );
+          }
+        });
+      } finally {
+        await db.customStatement('PRAGMA foreign_keys = ON;');
+      }
+    } finally {
+      if (attached) {
+        try {
+          await db.customStatement('DETACH DATABASE restore_src;');
+        } catch (_) {}
+      }
+      if (await tempCopy.exists()) {
+        try {
+          await tempCopy.delete();
+        } catch (_) {}
+      }
     }
   }
 

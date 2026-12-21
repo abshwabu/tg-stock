@@ -845,12 +845,17 @@ class _SettingsScreenState extends State<SettingsScreen> {
     if (confirm == true) {
       setState(() => _isLoading = true);
       try {
-        await _backupService.restoreBackup(file);
+        await _backupService.restoreBackup(file, skipValidation: true);
+        await _loadAllSettings();
         if (mounted) {
           ScaffoldMessenger.of(context).showSnackBar(
             SnackBar(
               backgroundColor: Colors.green,
-              content: Text(isAm ? 'ዳታቤዙ በተሳካ ሁኔታ ተመልሷል! እባክዎ መተግበሪያውን እንደገና ይክፈቱት።' : 'Database successfully restored! Please restart the app.'),
+              content: Text(
+                isAm
+                    ? 'ዳታቤዙ በተሳካ ሁኔታ ተመልሷል!'
+                    : 'Database successfully restored!',
+              ),
             ),
           );
         }
