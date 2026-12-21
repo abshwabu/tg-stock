@@ -24,6 +24,7 @@ import 'history_screen.dart';
 import 'income_expense_screen.dart';
 import 'license_screen.dart';
 import 'products_screen.dart';
+import 'profit_screen.dart';
 import 'reports_screen.dart';
 import 'sale_screen.dart';
 import 'settings_screen.dart';
@@ -1181,6 +1182,31 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
                   icon: const Icon(Icons.account_balance_wallet_outlined, size: 20),
                   label: Text(
                     _t(en: '💸 Income & Expense', am: '💸 ገቢ እና ወጪ (ተጨማሪ)', om: '💸 Galii fi Baasii'),
+                    style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 14),
+                  ),
+                ),
+                const SizedBox(height: 10),
+
+                // See Profit Button
+                FilledButton.icon(
+                  style: FilledButton.styleFrom(
+                    backgroundColor: const Color(0xFF0F766E),
+                    foregroundColor: Colors.white,
+                    minimumSize: const Size.fromHeight(48),
+                    shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
+                  ),
+                  onPressed: () {
+                    Navigator.of(context).push(
+                      MaterialPageRoute(
+                        builder: (ctx) => ProfitScreen(
+                          repository: widget.repository,
+                        ),
+                      ),
+                    );
+                  },
+                  icon: const Icon(Icons.trending_up_rounded, size: 20),
+                  label: Text(
+                    _t(en: 'See Profit', am: 'ትርፍ እይ', om: 'Bu\'aa Ilaali'),
                     style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 14),
                   ),
                 ),

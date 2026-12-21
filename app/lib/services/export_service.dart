@@ -158,6 +158,128 @@ class ExportService {
     return file;
   }
 
+  /// Exports a detailed Profit & Loss CSV report including inventory costs (COGS),
+  /// consumed materials, other incomes, and other expenses (UTF-8 with BOM).
+  Future<File> exportProfitCsv({
+    required ProfitReportData report,
+    required String periodLabel,
+    String? locationId,
+  }) async {
+    final loc = locationId != null ? await repository.getLocation(locationId) : null;
+    final locLabel = loc?.name ?? 'All Locations';
+    final buffer = StringBuffer();
+
+    String fmtCents(int cents) => (cents / 100).toStringAsFixed(2);
+
+    // UTF-8 BOM for Excel compatibility with Amharic/Oromo text
+    buffer.write('\uFEFF');
+
+    // Summary section
+    buffer.writeln('PROFIT & LOSS SUMMARY');
+    buffer.writeln('Period,${_escape(periodLabel)}');
+    buffer.writeln('Location,${_escape(locLabel)}');
+    buffer.writeln('Metric,Amount (ETB)');
+    buffer.writeln('Sales Revenue,${fmtCents(report.totalSalesRevenueCents)}');
+    buffer.writeln('Inventory Cost / COGS,${fmtCents(report.totalInventoryCostCents)}');
+    if (report.totalConsumedMaterialCostCents > 0) {
+      buffer.writeln('  (includes Consumed Materials),${fmtCents(report.totalConsumedMaterialCostCents)}');
+    }
+    buffer.writeln('Gross Profit (Sales - COGS),${fmtCents(report.grossProfitCents)}');
+    buffer.writeln('Other Income,${fmtCents(report.totalOtherIncomeCents)}');
+    buffer.writeln('Other Expenses,${fmtCents(report.totalOtherExpenseCents)}');
+    buffer.writeln('Net Profit,${fmtCents(report.netProfitCents)}');
+    if (report.totalSalesVatCents > 0) {
+      buffer.writeln('Sales VAT (Info),${fmtCents(report.totalSalesVatCents)}');
+    }
+    buffer.writeln();
+
+    // Detailed Sales & Inventory Costs
+    buffer.writeln('SALES & INVENTORY COSTS DETAIL');
+    buffer.writeln('Date,Time,Movement ID,Product Name,SKU,Kind,Quantity,Unit,Unit Price (ETB),Revenue (ETB),Unit Cost (ETB),Total Cost (ETB),Line Profit (ETB),Location,Note');
+    for (final s in report.saleLines) {
+      final dt = DateTime.fromMillisecondsSinceEpoch(s.createdAtMs).toLocal();
+      buffer.writeln([
+        _escape(DateFormat('yyyy-MM-dd').format(dt)),
+        _escape(DateFormat('HH:mm:ss').format(dt)),
+        _escape(s.movementId),
+        _escape(s.productName),
+        _escape(s.sku ?? ''),
+        _escape(s.kind),
+        _escape(QuantityFormatter.formatDisplay(s.qtyMilli)),
+        _escape(s.unit),
+        _escape(fmtCents(s.unitPriceCents)),
+        _escape(fmtCents(s.revenueCents)),
+        _escape(fmtCents(s.unitCostCents)),
+        _escape(fmtCents(s.totalCostCents)),
+        _escape(fmtCents(s.profitCents)),
+        _escape(s.locationName ?? ''),
+        _escape(s.note ?? ''),
+      ].join(','));
+    }
+    buffer.writeln();
+
+    // Detailed Consumed Materials (if any)
+    if (report.materialLines.isNotEmpty) {
+      buffer.writeln('CONSUMED MATERIALS COST DETAIL');
+      buffer.writeln('Date,Time,Movement ID,Material Name,Quantity,Unit,Unit Cost (ETB),Total Cost (ETB),Location,Note');
+      for (final m in report.materialLines) {
+        final dt = DateTime.fromMillisecondsSinceEpoch(m.createdAtMs).toLocal();
+        buffer.writeln([
+          _escape(DateFormat('yyyy-MM-dd').format(dt)),
+          _escape(DateFormat('HH:mm:ss').format(dt)),
+          _escape(m.movementId),
+          _escape(m.productName),
+          _escape(QuantityFormatter.formatDisplay(m.qtyMilli)),
+          _escape(m.unit),
+          _escape(fmtCents(m.unitCostCents)),
+          _escape(fmtCents(m.totalCostCents)),
+          _escape(m.locationName ?? ''),
+          _escape(m.note ?? ''),
+        ].join(','));
+      }
+      buffer.writeln();
+    }
+
+    // Other Income Detail
+    buffer.writeln('OTHER INCOME DETAIL');
+    buffer.writeln('Date,Time,Entry ID,Category,Payment Method,Amount (ETB),Note');
+    for (final e in report.incomeEntries) {
+      final dt = DateTime.fromMillisecondsSinceEpoch(e.createdAtMs).toLocal();
+      buffer.writeln([
+        _escape(DateFormat('yyyy-MM-dd').format(dt)),
+        _escape(DateFormat('HH:mm:ss').format(dt)),
+        _escape(e.id),
+        _escape(e.category),
+        _escape(e.paymentMethod),
+        _escape(fmtCents(e.amountCents)),
+        _escape(e.note ?? ''),
+      ].join(','));
+    }
+    buffer.writeln();
+
+    // Other Expenses Detail
+    buffer.writeln('OTHER EXPENSES DETAIL');
+    buffer.writeln('Date,Time,Entry ID,Category,Payment Method,Amount (ETB),Note');
+    for (final e in report.expenseEntries) {
+      final dt = DateTime.fromMillisecondsSinceEpoch(e.createdAtMs).toLocal();
+      buffer.writeln([
+        _escape(DateFormat('yyyy-MM-dd').format(dt)),
+        _escape(DateFormat('HH:mm:ss').format(dt)),
+        _escape(e.id),
+        _escape(e.category),
+        _escape(e.paymentMethod),
+        _escape(fmtCents(e.amountCents)),
+        _escape(e.note ?? ''),
+      ].join(','));
+    }
+
+    final targetDir = await _getTargetDirectory();
+    final timestamp = DateFormat('yyyyMMdd_HHmmss').format(DateTime.now());
+    final file = File(p.join(targetDir.path, 'profit_report_$timestamp.csv'));
+    await file.writeAsString(buffer.toString(), encoding: utf8);
+    return file;
+  }
+
   /// Opens the system share sheet with the exported file.
   Future<void> shareFile(File file, {String subject = 'Inventory CSV Export'}) async {
     await SharePlus.instance.share(

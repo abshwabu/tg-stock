@@ -359,6 +359,104 @@ class SalesReportData {
   });
 }
 
+class ProfitSaleLine {
+  final String movementId;
+  final int createdAtMs;
+  final String productId;
+  final String productName;
+  final String? sku;
+  final String unit;
+  final String kind;
+  final int qtyMilli;
+  final int unitPriceCents;
+  final int revenueCents;
+  final int unitCostCents;
+  final int totalCostCents;
+  final int vatCents;
+  final String? locationName;
+  final String? note;
+
+  ProfitSaleLine({
+    required this.movementId,
+    required this.createdAtMs,
+    required this.productId,
+    required this.productName,
+    this.sku,
+    required this.unit,
+    required this.kind,
+    required this.qtyMilli,
+    required this.unitPriceCents,
+    required this.revenueCents,
+    required this.unitCostCents,
+    required this.totalCostCents,
+    this.vatCents = 0,
+    this.locationName,
+    this.note,
+  });
+
+  int get profitCents => revenueCents - totalCostCents;
+}
+
+class ProfitMaterialLine {
+  final String movementId;
+  final int createdAtMs;
+  final String productId;
+  final String productName;
+  final String unit;
+  final int qtyMilli;
+  final int unitCostCents;
+  final int totalCostCents;
+  final String? locationName;
+  final String? note;
+
+  ProfitMaterialLine({
+    required this.movementId,
+    required this.createdAtMs,
+    required this.productId,
+    required this.productName,
+    required this.unit,
+    required this.qtyMilli,
+    required this.unitCostCents,
+    required this.totalCostCents,
+    this.locationName,
+    this.note,
+  });
+}
+
+class ProfitReportData {
+  final int fromMs;
+  final int toMs;
+  final int totalSalesRevenueCents;
+  final int totalSalesVatCents;
+  final int totalInventoryCostCents;
+  final int totalConsumedMaterialCostCents;
+  final int grossProfitCents;
+  final int totalOtherIncomeCents;
+  final int totalOtherExpenseCents;
+  final int netProfitCents;
+  final List<ProfitSaleLine> saleLines;
+  final List<ProfitMaterialLine> materialLines;
+  final List<CashFlowEntry> incomeEntries;
+  final List<CashFlowEntry> expenseEntries;
+
+  ProfitReportData({
+    required this.fromMs,
+    required this.toMs,
+    required this.totalSalesRevenueCents,
+    this.totalSalesVatCents = 0,
+    required this.totalInventoryCostCents,
+    this.totalConsumedMaterialCostCents = 0,
+    required this.grossProfitCents,
+    required this.totalOtherIncomeCents,
+    required this.totalOtherExpenseCents,
+    required this.netProfitCents,
+    required this.saleLines,
+    required this.materialLines,
+    required this.incomeEntries,
+    required this.expenseEntries,
+  });
+}
+
 class StockReportData {
   final int totalProductsCount;
   final int lowStockCount;
@@ -2044,6 +2142,190 @@ class LedgerRepository {
       itemsWithCostCount: itemsWithCostCount,
       topByRevenue: topByRevenue.take(5).toList(),
       topByQuantity: topByQuantity.take(5).toList(),
+    );
+  }
+
+  /// Computes complete profit & loss report including inventory costs (COGS),
+  /// consumed materials, other incomes, and other expenses for a given window.
+  Future<ProfitReportData> getProfitReport({
+    required int fromMs,
+    required int toMs,
+    String? locationId,
+  }) async {
+    final locClause = locationId != null ? 'AND m.location_id = ?' : '';
+    final vars = <Variable<Object>>[
+      Variable.withInt(fromMs),
+      Variable.withInt(toMs),
+    ];
+    if (locationId != null) {
+      vars.add(Variable.withString(locationId));
+    }
+
+    // 1. Sales line items with product cost
+    final salesSql = '''
+      SELECT
+        m.id AS movement_id,
+        m.created_at_ms,
+        m.product_id,
+        p.name AS product_name,
+        p.sku AS product_sku,
+        p.unit AS product_unit,
+        COALESCE(p.kind, 'stockable') AS product_kind,
+        p.cost_price_cents,
+        ABS(m.qty_milli) AS qty_milli,
+        m.unit_price_cents,
+        COALESCE(m.vat_cents, 0) AS vat_cents,
+        m.note,
+        l.name AS location_name
+      FROM movements m
+      JOIN products p ON m.product_id = p.id
+      LEFT JOIN sales s ON m.sale_id = s.id
+      LEFT JOIN locations l ON m.location_id = l.id
+      WHERE m.type = 'sale'
+        AND (s.id IS NULL OR s.voided_at_ms IS NULL)
+        AND m.created_at_ms >= ? AND m.created_at_ms <= ? $locClause
+      ORDER BY m.created_at_ms DESC
+    ''';
+
+    final saleRows = await db.customSelect(
+      salesSql,
+      variables: vars,
+      readsFrom: {db.movements, db.products, db.sales, db.locations},
+    ).get();
+
+    int totalSalesRevenueCents = 0;
+    int totalSalesVatCents = 0;
+    int totalStockableAndServiceCostCents = 0;
+    final saleLines = <ProfitSaleLine>[];
+
+    for (final row in saleRows) {
+      final qtyMilli = (row.data['qty_milli'] as num?)?.toInt() ?? 0;
+      final unitPriceCents = (row.data['unit_price_cents'] as num?)?.toInt() ?? 0;
+      final unitCostCents = (row.data['cost_price_cents'] as num?)?.toInt() ?? 0;
+      final kind = row.read<String>('product_kind');
+      final revenueCents = ((qtyMilli * unitPriceCents) / 1000).round();
+      final vatCents = (row.data['vat_cents'] as num?)?.toInt() ?? 0;
+
+      // For consumables, material cost is tracked via 'consume' movements
+      final costCents = (kind == 'consumable')
+          ? 0
+          : ((qtyMilli * unitCostCents) / 1000).round();
+
+      totalSalesRevenueCents += revenueCents;
+      totalSalesVatCents += vatCents;
+      totalStockableAndServiceCostCents += costCents;
+
+      saleLines.add(ProfitSaleLine(
+        movementId: row.read<String>('movement_id'),
+        createdAtMs: (row.data['created_at_ms'] as num?)?.toInt() ?? 0,
+        productId: row.read<String>('product_id'),
+        productName: row.read<String>('product_name'),
+        sku: row.data['product_sku'] as String?,
+        unit: row.read<String>('product_unit'),
+        kind: kind,
+        qtyMilli: qtyMilli,
+        unitPriceCents: unitPriceCents,
+        revenueCents: revenueCents,
+        unitCostCents: unitCostCents,
+        totalCostCents: costCents,
+        vatCents: vatCents,
+        locationName: row.data['location_name'] as String?,
+        note: row.data['note'] as String?,
+      ));
+    }
+
+    // 2. Consumed raw materials (for consumable sales)
+    final consumeSql = '''
+      SELECT
+        m.id AS movement_id,
+        m.created_at_ms,
+        m.product_id,
+        p.name AS product_name,
+        p.unit AS product_unit,
+        p.cost_price_cents,
+        ABS(m.qty_milli) AS qty_milli,
+        l.name AS location_name,
+        m.note
+      FROM movements m
+      JOIN products p ON m.product_id = p.id
+      LEFT JOIN sales s ON m.sale_id = s.id
+      LEFT JOIN locations l ON m.location_id = l.id
+      WHERE m.type = 'consume'
+        AND (s.id IS NULL OR s.voided_at_ms IS NULL)
+        AND m.created_at_ms >= ? AND m.created_at_ms <= ? $locClause
+      ORDER BY m.created_at_ms DESC
+    ''';
+
+    final consumeRows = await db.customSelect(
+      consumeSql,
+      variables: vars,
+      readsFrom: {db.movements, db.products, db.sales, db.locations},
+    ).get();
+
+    int totalConsumedMaterialCostCents = 0;
+    final materialLines = <ProfitMaterialLine>[];
+
+    for (final row in consumeRows) {
+      final qtyMilli = (row.data['qty_milli'] as num?)?.toInt() ?? 0;
+      final unitCostCents = (row.data['cost_price_cents'] as num?)?.toInt() ?? 0;
+      final costCents = ((qtyMilli * unitCostCents) / 1000).round();
+      totalConsumedMaterialCostCents += costCents;
+
+      materialLines.add(ProfitMaterialLine(
+        movementId: row.read<String>('movement_id'),
+        createdAtMs: (row.data['created_at_ms'] as num?)?.toInt() ?? 0,
+        productId: row.read<String>('product_id'),
+        productName: row.read<String>('product_name'),
+        unit: row.read<String>('product_unit'),
+        qtyMilli: qtyMilli,
+        unitCostCents: unitCostCents,
+        totalCostCents: costCents,
+        locationName: row.data['location_name'] as String?,
+        note: row.data['note'] as String?,
+      ));
+    }
+
+    // 3. Other incomes and expenses (cash flow entries)
+    final cashFlowEntries = await getCashFlowEntries(
+      startMs: fromMs,
+      endMs: toMs,
+    );
+    final incomes = <CashFlowEntry>[];
+    final expenses = <CashFlowEntry>[];
+    int totalOtherIncomeCents = 0;
+    int totalOtherExpenseCents = 0;
+
+    for (final entry in cashFlowEntries) {
+      if (entry.isIncome) {
+        incomes.add(entry);
+        totalOtherIncomeCents += entry.amountCents;
+      } else {
+        expenses.add(entry);
+        totalOtherExpenseCents += entry.amountCents;
+      }
+    }
+
+    final totalInventoryCostCents =
+        totalStockableAndServiceCostCents + totalConsumedMaterialCostCents;
+    final grossProfitCents = totalSalesRevenueCents - totalInventoryCostCents;
+    final netProfitCents =
+        grossProfitCents + totalOtherIncomeCents - totalOtherExpenseCents;
+
+    return ProfitReportData(
+      fromMs: fromMs,
+      toMs: toMs,
+      totalSalesRevenueCents: totalSalesRevenueCents,
+      totalSalesVatCents: totalSalesVatCents,
+      totalInventoryCostCents: totalInventoryCostCents,
+      totalConsumedMaterialCostCents: totalConsumedMaterialCostCents,
+      grossProfitCents: grossProfitCents,
+      totalOtherIncomeCents: totalOtherIncomeCents,
+      totalOtherExpenseCents: totalOtherExpenseCents,
+      netProfitCents: netProfitCents,
+      saleLines: saleLines,
+      materialLines: materialLines,
+      incomeEntries: incomes,
+      expenseEntries: expenses,
     );
   }
 
