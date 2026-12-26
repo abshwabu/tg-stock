@@ -296,7 +296,7 @@ void main() {
     expect(find.descendant(of: summary, matching: find.text('280.00 ETB')), findsOneWidget);
   });
 
-  testWidgets('SaleScreen barcode camera button scans SKU into cart and handles unknown barcode', (WidgetTester tester) async {
+  testWidgets('SaleScreen barcode camera button opens quantity sheet for matched SKU and handles unknown barcode', (WidgetTester tester) async {
     await repo.createProduct(
       name: 'Tea Pack',
       sku: '8901234567890',
@@ -305,7 +305,7 @@ void main() {
       unit: 'pcs',
     );
 
-    final scanQueue = <String?>['8901234567890', '8901234567890', 'UNKNOWN-999'];
+    final scanQueue = <String?>['8901234567890', 'UNKNOWN-999'];
     var scanIdx = 0;
 
     await tester.pumpWidget(
@@ -321,19 +321,19 @@ void main() {
     final scanBtn = find.byKey(const Key('sale_barcode_scan_btn'));
     expect(scanBtn, findsOneWidget);
 
-    // 1st scan: adds 1 pcs (120.00 ETB)
+    // 1st scan: opens quantity & price bottom sheet (just like pressing +)
     await tester.tap(scanBtn);
     await tester.pumpAndSettle();
-    expect(find.textContaining('🛒 1 pcs'), findsOneWidget);
-    expect(find.text('120.00 ETB'), findsOneWidget);
+    expect(find.text('+2'), findsOneWidget);
+    await tester.tap(find.text('+2'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.textContaining('Add to Cart'));
+    await tester.pumpAndSettle();
 
-    // 2nd scan: increments to 2 pcs (240.00 ETB)
-    await tester.tap(scanBtn);
-    await tester.pumpAndSettle();
     expect(find.textContaining('🛒 2 pcs'), findsOneWidget);
     expect(find.text('240.00 ETB'), findsOneWidget);
 
-    // 3rd scan: unknown barcode displays feedback SnackBar
+    // 2nd scan: unknown barcode displays feedback SnackBar
     await tester.tap(scanBtn);
     await tester.pumpAndSettle();
     expect(find.text('No product found for barcode "UNKNOWN-999"'), findsOneWidget);

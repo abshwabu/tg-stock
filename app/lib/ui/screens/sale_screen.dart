@@ -148,56 +148,7 @@ class _SaleScreenState extends State<SaleScreen> {
     if (exactMatches.length == 1) {
       final product = exactMatches.first.product;
       HapticFeedback.lightImpact();
-
-      if (product.askPrice) {
-        await _promptQuantityAndPrice(product);
-        return;
-      }
-
-      setState(() {
-        final existingIdx = _cart.indexWhere(
-          (item) =>
-              item.product.id == product.id &&
-              item.unitPriceCents == product.sellPriceCents,
-        );
-        if (existingIdx >= 0) {
-          final existing = _cart[existingIdx];
-          _cart[existingIdx] = SaleLineItem(
-            product: product,
-            qtyMilli: existing.qtyMilli + 1000,
-            unitPriceCents: product.sellPriceCents,
-          );
-        } else {
-          _cart.add(
-            SaleLineItem(
-              product: product,
-              qtyMilli: 1000,
-              unitPriceCents: product.sellPriceCents,
-            ),
-          );
-        }
-      });
-
-      if (mounted) {
-        ScaffoldMessenger.of(context)
-          ..hideCurrentSnackBar()
-          ..showSnackBar(
-            SnackBar(
-              duration: const Duration(seconds: 2),
-              backgroundColor: Colors.green.shade700,
-              content: Text(
-                isAm
-                    ? '✅ "${product.displayName}" ወደ ቅርጫት ተጨምሯል'
-                    : '✅ Added "${product.displayName}" to cart',
-              ),
-              action: SnackBarAction(
-                label: isAm ? 'ብዛት ቀይር' : 'Edit Qty',
-                textColor: Colors.white,
-                onPressed: () => _promptQuantityAndPrice(product),
-              ),
-            ),
-          );
-      }
+      await _promptQuantityAndPrice(product);
       return;
     }
 
