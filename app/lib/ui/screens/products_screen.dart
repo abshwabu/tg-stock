@@ -21,12 +21,14 @@ class ProductsScreen extends StatefulWidget {
   final LedgerRepository repository;
   final VoidCallback? onMutation;
   final bool initialFilterLowStock;
+  final Future<File?> Function(ImageSource source)? imagePicker;
 
   const ProductsScreen({
     super.key,
     required this.repository,
     this.onMutation,
     this.initialFilterLowStock = false,
+    this.imagePicker,
   });
 
   @override
@@ -93,6 +95,20 @@ class _ProductsScreenState extends State<ProductsScreen> {
     _searchDebounceTimer?.cancel();
     _searchController.dispose();
     super.dispose();
+  }
+
+  Future<File?> _pickProductImage(ImageSource source) async {
+    if (widget.imagePicker != null) {
+      return widget.imagePicker!(source);
+    }
+    final picker = ImagePicker();
+    final picked = await picker.pickImage(
+      source: source,
+      maxWidth: 800,
+      maxHeight: 800,
+      imageQuality: 80,
+    );
+    return picked != null ? File(picked.path) : null;
   }
 
   Future<({Product materialProduct, int qtyMilli})?> _showAddMaterialDialog(
@@ -369,16 +385,10 @@ class _ProductsScreenState extends State<ProductsScreen> {
                             children: [
                               OutlinedButton.icon(
                                 onPressed: () async {
-                                  final picker = ImagePicker();
-                                  final picked = await picker.pickImage(
-                                    source: ImageSource.gallery,
-                                    maxWidth: 800,
-                                    maxHeight: 800,
-                                    imageQuality: 80,
-                                  );
+                                  final picked = await _pickProductImage(ImageSource.gallery);
                                   if (picked != null) {
                                     setDialogState(() {
-                                      selectedImageFile = File(picked.path);
+                                      selectedImageFile = picked;
                                       imageRemoved = false;
                                       imageChanged = true;
                                     });
@@ -389,16 +399,10 @@ class _ProductsScreenState extends State<ProductsScreen> {
                               ),
                               OutlinedButton.icon(
                                 onPressed: () async {
-                                  final picker = ImagePicker();
-                                  final picked = await picker.pickImage(
-                                    source: ImageSource.camera,
-                                    maxWidth: 800,
-                                    maxHeight: 800,
-                                    imageQuality: 80,
-                                  );
+                                  final picked = await _pickProductImage(ImageSource.camera);
                                   if (picked != null) {
                                     setDialogState(() {
-                                      selectedImageFile = File(picked.path);
+                                      selectedImageFile = picked;
                                       imageRemoved = false;
                                       imageChanged = true;
                                     });
@@ -806,8 +810,8 @@ class _ProductsScreenState extends State<ProductsScreen> {
                       if (variantDrafts.isEmpty)
                         Text(
                           dlgIsAm
-                              ? 'ለምሳሌ፡ S, M, L ወይም ቀይ, ሰማያዊ — እያንዳንዱ እንደ ራሱ ዕቃ ይመዘገባል።'
-                              : 'e.g. S, M, L or 500ml, 1L — each becomes its own item using the base price & unit unless overridden.',
+                              ? 'ለምሳሌ፡ S, M, L ወይም ቀይ, ሰማያዊ — እያንዳንዱ እንደ ራሱ ዕቃ ይመዘገባል። ለእያንዳንዱ ልዩነት የተለየ ፎቶ ማስገባት ይችላሉ።'
+                              : 'e.g. S, M, L or 500ml, 1L — each becomes its own item using the base price, unit & photo unless overridden.',
                           style: TextStyle(
                             fontSize: 11,
                             color: Theme.of(context).colorScheme.onSurfaceVariant,
@@ -903,6 +907,124 @@ class _ProductsScreenState extends State<ProductsScreen> {
                                         isDense: true,
                                         labelText: dlgIsAm ? 'ባርኮድ (አማራጭ)' : 'SKU (opt.)',
                                       ),
+                                    ),
+                                  ),
+                                ],
+                              ),
+                              const SizedBox(height: 8),
+                              Row(
+                                children: [
+                                  Container(
+                                    width: 48,
+                                    height: 48,
+                                    decoration: BoxDecoration(
+                                      color: Theme.of(ctx).colorScheme.surfaceContainerHighest,
+                                      borderRadius: BorderRadius.circular(10),
+                                      border: Border.all(
+                                        color: Theme.of(ctx).colorScheme.outlineVariant,
+                                      ),
+                                    ),
+                                    clipBehavior: Clip.antiAlias,
+                                    child: v.imageFile != null
+                                        ? Image.file(
+                                            v.imageFile!,
+                                            fit: BoxFit.cover,
+                                          )
+                                        : selectedImageFile != null
+                                            ? Opacity(
+                                                opacity: 0.45,
+                                                child: Image.file(
+                                                  selectedImageFile!,
+                                                  fit: BoxFit.cover,
+                                                ),
+                                              )
+                                            : Icon(
+                                                Icons.image_outlined,
+                                                size: 22,
+                                                color: Theme.of(ctx).colorScheme.onSurfaceVariant,
+                                              ),
+                                  ),
+                                  const SizedBox(width: 10),
+                                  Expanded(
+                                    child: Column(
+                                      crossAxisAlignment: CrossAxisAlignment.start,
+                                      children: [
+                                        Wrap(
+                                          spacing: 6,
+                                          runSpacing: 4,
+                                          children: [
+                                            OutlinedButton.icon(
+                                              key: Key('variant_photo_btn_$idx'),
+                                              style: OutlinedButton.styleFrom(
+                                                visualDensity: VisualDensity.compact,
+                                                padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+                                              ),
+                                              onPressed: () async {
+                                                final picked = await _pickProductImage(ImageSource.gallery);
+                                                if (picked != null) {
+                                                  setDialogState(() {
+                                                    v.imageFile = picked;
+                                                  });
+                                                }
+                                              },
+                                              icon: const Icon(Icons.photo_library_outlined, size: 15),
+                                              label: Text(
+                                                dlgIsAm ? 'ፎቶ' : 'Photo',
+                                                style: const TextStyle(fontSize: 12),
+                                              ),
+                                            ),
+                                            OutlinedButton.icon(
+                                              key: Key('variant_camera_btn_$idx'),
+                                              style: OutlinedButton.styleFrom(
+                                                visualDensity: VisualDensity.compact,
+                                                padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+                                              ),
+                                              onPressed: () async {
+                                                final picked = await _pickProductImage(ImageSource.camera);
+                                                if (picked != null) {
+                                                  setDialogState(() {
+                                                    v.imageFile = picked;
+                                                  });
+                                                }
+                                              },
+                                              icon: const Icon(Icons.camera_alt_outlined, size: 15),
+                                              label: Text(
+                                                dlgIsAm ? 'ካሜራ' : 'Camera',
+                                                style: const TextStyle(fontSize: 12),
+                                              ),
+                                            ),
+                                            if (v.imageFile != null)
+                                              TextButton.icon(
+                                                key: Key('variant_remove_photo_btn_$idx'),
+                                                style: TextButton.styleFrom(
+                                                  visualDensity: VisualDensity.compact,
+                                                  padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 6),
+                                                ),
+                                                onPressed: () {
+                                                  setDialogState(() {
+                                                    v.imageFile = null;
+                                                  });
+                                                },
+                                                icon: Icon(Icons.delete_outline, size: 15, color: Colors.red.shade700),
+                                                label: Text(
+                                                  dlgIsAm ? 'አስወግድ' : 'Remove',
+                                                  style: TextStyle(fontSize: 12, color: Colors.red.shade700),
+                                                ),
+                                              ),
+                                          ],
+                                        ),
+                                        if (v.imageFile == null && selectedImageFile != null)
+                                          Padding(
+                                            padding: const EdgeInsets.only(top: 2),
+                                            child: Text(
+                                              dlgIsAm ? 'ዋናውን ፎቶ ይጠቀማል' : 'Uses main photo',
+                                              style: TextStyle(
+                                                fontSize: 11,
+                                                color: Theme.of(ctx).colorScheme.onSurfaceVariant,
+                                              ),
+                                            ),
+                                          ),
+                                      ],
                                     ),
                                   ),
                                 ],
@@ -1194,16 +1316,21 @@ class _ProductsScreenState extends State<ProductsScreen> {
           );
           await widget.repository.updateProduct(updated, materials: materialPayload);
           if (imageRemoved) {
+            final existingFile = await ProductImageService.getImageFile(existing.id);
             await ProductImageService.deleteImage(existing.id);
+            if (existingFile != null) {
+              await FileImage(existingFile).evict();
+            }
           } else if (imageChanged && selectedImageFile != null) {
-            await ProductImageService.saveImage(existing.id, selectedImageFile!);
+            final saved = await ProductImageService.saveImage(existing.id, selectedImageFile!);
+            await FileImage(saved).evict();
           }
         } else {
           final validVariants = variantDrafts
               .where((v) => v.variantCtrl.text.trim().isNotEmpty)
               .toList();
           if (validVariants.isNotEmpty) {
-            await widget.repository.createProductWithVariants(
+            final createdVariants = await widget.repository.createProductWithVariants(
               name: name,
               unit: unit,
               kind: selectedKind,
@@ -1229,6 +1356,13 @@ class _ProductsScreenState extends State<ProductsScreen> {
                 );
               }).toList(),
             );
+            for (var i = 0; i < createdVariants.length && i < validVariants.length; i++) {
+              final variantImage = validVariants[i].imageFile ?? selectedImageFile;
+              if (variantImage != null) {
+                final saved = await ProductImageService.saveImage(createdVariants[i].id, variantImage);
+                await FileImage(saved).evict();
+              }
+            }
           } else {
             final openingMilli = QuantityFormatter.parseQty(openingStockCtrl.text);
             final created = await widget.repository.createProduct(
@@ -1247,7 +1381,8 @@ class _ProductsScreenState extends State<ProductsScreen> {
               materials: materialPayload,
             );
             if (imageChanged && selectedImageFile != null) {
-              await ProductImageService.saveImage(created.id, selectedImageFile!);
+              final saved = await ProductImageService.saveImage(created.id, selectedImageFile!);
+              await FileImage(saved).evict();
             }
           }
         }
@@ -1356,6 +1491,25 @@ class _ProductsScreenState extends State<ProductsScreen> {
             children: [
               Row(
                 children: [
+                  FutureBuilder<File?>(
+                    future: ProductImageService.getImageFile(p.id),
+                    builder: (context, snap) {
+                      final imgFile = snap.data;
+                      if (imgFile == null) return const SizedBox.shrink();
+                      return Padding(
+                        padding: const EdgeInsets.only(right: 12),
+                        child: ClipRRect(
+                          borderRadius: BorderRadius.circular(10),
+                          child: Image.file(
+                            imgFile,
+                            width: 48,
+                            height: 48,
+                            fit: BoxFit.cover,
+                          ),
+                        ),
+                      );
+                    },
+                  ),
                   Expanded(
                     child: Text(
                       p.displayName,
@@ -1883,6 +2037,7 @@ class _VariantDraft {
   final TextEditingController costPriceCtrl = TextEditingController();
   final TextEditingController openingStockCtrl = TextEditingController();
   final TextEditingController skuCtrl = TextEditingController();
+  File? imageFile;
 
   void dispose() {
     variantCtrl.dispose();

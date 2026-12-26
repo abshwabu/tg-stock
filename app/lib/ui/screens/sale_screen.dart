@@ -205,7 +205,7 @@ class _SaleScreenState extends State<SaleScreen> {
                   children: [
                     Expanded(
                       child: Text(
-                        product.name,
+                        product.displayName,
                         style: const TextStyle(fontSize: 18, fontWeight: FontWeight.bold),
                       ),
                     ),

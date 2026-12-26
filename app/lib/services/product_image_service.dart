@@ -16,8 +16,11 @@ class ProductImageService {
   static const int _maxDimension = 600;
   static const int _jpegQuality = 75;
 
+  /// Optional base directory override for tests (avoids path_provider channel).
+  static Directory? baseDirOverride;
+
   static Future<Directory> _getImagesDir() async {
-    final appDir = await getApplicationDocumentsDirectory();
+    final appDir = baseDirOverride ?? await getApplicationDocumentsDirectory();
     final imagesDir = Directory(p.join(appDir.path, _dirName));
     if (!await imagesDir.exists()) {
       await imagesDir.create(recursive: true);
