@@ -5,6 +5,7 @@ import '../../database/app_database.dart';
 import '../../repositories/ledger_repository.dart';
 import '../../utils/money_formatter.dart';
 import '../../utils/phone_validator.dart';
+import '../../utils/quantity_formatter.dart';
 import '../../utils/uuid_generator.dart';
 import '../theme.dart';
 
@@ -427,10 +428,19 @@ class _PaymentStepSheetState extends State<PaymentStepSheet> {
           ),
           const Divider(height: 24),
 
-          // Method Details View
+          // Order Summary & Method Details View
           Flexible(
             child: SingleChildScrollView(
-              child: _buildSelectedMethodBody(isAm),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  if (widget.items.isNotEmpty) ...[
+                    _buildOrderSummary(context),
+                    const SizedBox(height: 16),
+                  ],
+                  _buildSelectedMethodBody(isAm),
+                ],
+              ),
             ),
           ),
 
@@ -451,6 +461,129 @@ class _PaymentStepSheetState extends State<PaymentStepSheet> {
                   : (isAm ? 'አረጋግጥና ጨርስ' : 'Confirm & Finish'),
               style: const TextStyle(fontSize: 16, fontWeight: FontWeight.bold),
             ),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _buildOrderSummary(BuildContext context) {
+    final colorScheme = Theme.of(context).colorScheme;
+    final totalVatCents = widget.items.fold<int>(0, (sum, item) => sum + item.vatCents);
+    final subtotalBeforeVatCents = (widget.totalCents - totalVatCents).clamp(0, widget.totalCents);
+
+    return Container(
+      key: const Key('finish_sale_order_summary'),
+      padding: const EdgeInsets.all(12),
+      decoration: BoxDecoration(
+        color: colorScheme.surfaceContainerHighest.withValues(alpha: 0.45),
+        borderRadius: BorderRadius.circular(12),
+        border: Border.all(color: colorScheme.outlineVariant),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          Text(
+            _t(context, en: 'Order Summary', am: 'የሽያጭ ማጠቃለያ', om: 'Cuunfaa Gurgurtaa'),
+            style: TextStyle(
+              fontSize: 12.5,
+              fontWeight: FontWeight.bold,
+              color: colorScheme.onSurfaceVariant,
+            ),
+          ),
+          const SizedBox(height: 8),
+          ...widget.items.asMap().entries.map((entry) {
+            final idx = entry.key;
+            final item = entry.value;
+            final unitPriceDisplay = MoneyFormatter.formatCents(item.unitPriceCents);
+            final qtyDisplay = QuantityFormatter.formatDisplay(item.qtyMilli);
+            final lineTotalDisplay = MoneyFormatter.formatCents(item.totalCents);
+
+            return Padding(
+              padding: EdgeInsets.only(bottom: idx == widget.items.length - 1 ? 0 : 8),
+              child: Row(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Expanded(
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Text(
+                          item.product.displayName,
+                          style: const TextStyle(fontSize: 13.5, fontWeight: FontWeight.w600),
+                        ),
+                        const SizedBox(height: 2),
+                        Text(
+                          '$unitPriceDisplay × $qtyDisplay ${item.product.unit}',
+                          style: TextStyle(
+                            fontSize: 12,
+                            color: colorScheme.onSurfaceVariant,
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                  const SizedBox(width: 8),
+                  Text(
+                    lineTotalDisplay,
+                    style: const TextStyle(fontSize: 13.5, fontWeight: FontWeight.w600),
+                  ),
+                ],
+              ),
+            );
+          }),
+          const Divider(height: 16),
+          Row(
+            mainAxisAlignment: MainAxisAlignment.spaceBetween,
+            children: [
+              Text(
+                _t(
+                  context,
+                  en: 'Subtotal (before VAT)',
+                  am: 'ንዑስ ድምር (ከቫት በፊት)',
+                  om: "Ida'ama Xiqqaa (VAT dura)",
+                ),
+                style: TextStyle(fontSize: 13, color: colorScheme.onSurfaceVariant),
+              ),
+              Text(
+                MoneyFormatter.formatCents(subtotalBeforeVatCents),
+                style: const TextStyle(fontSize: 13, fontWeight: FontWeight.w500),
+              ),
+            ],
+          ),
+          if (totalVatCents > 0) ...[
+            const SizedBox(height: 4),
+            Row(
+              mainAxisAlignment: MainAxisAlignment.spaceBetween,
+              children: [
+                Text(
+                  _t(context, en: 'VAT (15%)', am: 'ቫት (15%)', om: 'VAT (15%)'),
+                  style: TextStyle(fontSize: 13, color: colorScheme.onSurfaceVariant),
+                ),
+                Text(
+                  MoneyFormatter.formatCents(totalVatCents),
+                  style: const TextStyle(fontSize: 13, fontWeight: FontWeight.w500),
+                ),
+              ],
+            ),
+          ],
+          const SizedBox(height: 6),
+          Row(
+            mainAxisAlignment: MainAxisAlignment.spaceBetween,
+            children: [
+              Text(
+                _t(context, en: 'Total', am: 'ጠቅላላ ድምር', om: "Ida'ama Waliigalaa"),
+                style: const TextStyle(fontSize: 14.5, fontWeight: FontWeight.bold),
+              ),
+              Text(
+                MoneyFormatter.formatCents(widget.totalCents),
+                style: const TextStyle(
+                  fontSize: 14.5,
+                  fontWeight: FontWeight.bold,
+                  color: Colors.deepOrange,
+                ),
+              ),
+            ],
           ),
         ],
       ),

@@ -1,21 +1,31 @@
+import 'dart:io';
+
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 import 'package:app/database/app_database.dart';
 import 'package:app/repositories/ledger_repository.dart';
+import 'package:app/services/product_image_service.dart';
 import 'package:app/ui/screens/sale_screen.dart';
 
 void main() {
   late AppDatabase db;
   late LedgerRepository repo;
+  late Directory tempImgDir;
 
   setUp(() {
+    tempImgDir = Directory.systemTemp.createTempSync('tgstock_sale_flow_test_');
+    ProductImageService.baseDirOverride = tempImgDir;
     db = AppDatabase.inMemory();
     repo = LedgerRepository(db);
   });
 
   tearDown(() async {
     await db.close();
+    ProductImageService.baseDirOverride = null;
+    if (tempImgDir.existsSync()) {
+      tempImgDir.deleteSync(recursive: true);
+    }
   });
 
   Widget buildTestWidget({VoidCallback? onMutation, Locale locale = const Locale('en')}) {
@@ -217,5 +227,72 @@ void main() {
     // Cart is empty again
     expect(find.text('0.00 ETB'), findsOneWidget);
     expect(find.text('Clear'), findsNothing);
+  });
+
+  testWidgets('Finish Sale sheet displays products with price x qty, subtotal before VAT, VAT, and total', (WidgetTester tester) async {
+    // VAT item: 100.00 ETB before VAT + 15.00 ETB VAT = 115.00 ETB
+    await repo.createProduct(
+      name: 'Coffee',
+      variant: '500g',
+      sellPriceCents: 11500,
+      hasVat: true,
+      vatMode: 'before_vat',
+      vatCents: 1500,
+      openingStockMilli: 10000,
+      unit: 'pcs',
+    );
+    // Non-VAT item: 50.00 ETB
+    await repo.createProduct(
+      name: 'Water',
+      sellPriceCents: 5000,
+      hasVat: false,
+      openingStockMilli: 10000,
+      unit: 'pcs',
+    );
+
+    await tester.pumpWidget(buildTestWidget());
+    await tester.pumpAndSettle();
+
+    // Add 2x Coffee (500g)
+    await tester.tap(find.widgetWithText(ListTile, 'Coffee (500g)'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('+2'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.textContaining('Add to Cart'));
+    await tester.pumpAndSettle();
+
+    // Add 1x Water
+    await tester.tap(find.widgetWithText(ListTile, 'Water'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.textContaining('Add to Cart'));
+    await tester.pumpAndSettle();
+
+    // Tap Finish Sale
+    await tester.tap(find.text('Finish Sale'));
+    await tester.pumpAndSettle();
+
+    final summary = find.byKey(const Key('finish_sale_order_summary'));
+    expect(summary, findsOneWidget);
+
+    // Products with price x qty and line totals
+    expect(find.descendant(of: summary, matching: find.text('Coffee (500g)')), findsOneWidget);
+    expect(find.descendant(of: summary, matching: find.text('115.00 ETB × 2 pcs')), findsOneWidget);
+    expect(find.descendant(of: summary, matching: find.text('230.00 ETB')), findsOneWidget);
+
+    expect(find.descendant(of: summary, matching: find.text('Water')), findsOneWidget);
+    expect(find.descendant(of: summary, matching: find.text('50.00 ETB × 1 pcs')), findsOneWidget);
+    expect(find.descendant(of: summary, matching: find.text('50.00 ETB')), findsOneWidget);
+
+    // Subtotal before VAT: 200.00 + 50.00 = 250.00 ETB
+    expect(find.descendant(of: summary, matching: find.text('Subtotal (before VAT)')), findsOneWidget);
+    expect(find.descendant(of: summary, matching: find.text('250.00 ETB')), findsOneWidget);
+
+    // VAT (15%): 30.00 ETB
+    expect(find.descendant(of: summary, matching: find.text('VAT (15%)')), findsOneWidget);
+    expect(find.descendant(of: summary, matching: find.text('30.00 ETB')), findsOneWidget);
+
+    // Total: 280.00 ETB
+    expect(find.descendant(of: summary, matching: find.text('Total')), findsOneWidget);
+    expect(find.descendant(of: summary, matching: find.text('280.00 ETB')), findsOneWidget);
   });
 }

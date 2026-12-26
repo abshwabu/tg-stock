@@ -22,8 +22,8 @@ class ProductImageService {
   static Future<Directory> _getImagesDir() async {
     final appDir = baseDirOverride ?? await getApplicationDocumentsDirectory();
     final imagesDir = Directory(p.join(appDir.path, _dirName));
-    if (!await imagesDir.exists()) {
-      await imagesDir.create(recursive: true);
+    if (!imagesDir.existsSync()) {
+      imagesDir.createSync(recursive: true);
     }
     return imagesDir;
   }
@@ -35,11 +35,15 @@ class ProductImageService {
 
   /// Returns the local image [File] for [productId], or `null` if none exists.
   static Future<File?> getImageFile(String productId) async {
-    final file = await _fileFor(productId);
-    if (await file.exists()) {
-      return file;
+    try {
+      final file = await _fileFor(productId);
+      if (file.existsSync()) {
+        return file;
+      }
+      return null;
+    } catch (_) {
+      return null;
     }
-    return null;
   }
 
   /// Compresses and saves [sourceFile] as an optimized JPEG for [productId].

@@ -166,6 +166,14 @@ class SaleLineItem {
   });
 
   int get totalCents => ((qtyMilli.abs() * unitPriceCents) / 1000).round();
+
+  int get vatCents {
+    if (!product.hasVat) return 0;
+    final unitVat = (unitPriceCents == product.sellPriceCents && product.vatCents > 0)
+        ? product.vatCents
+        : VatCalculator.vatFromInclusivePrice(unitPriceCents);
+    return ((qtyMilli.abs() * unitVat) + 500) ~/ 1000;
+  }
 }
 
 class MovementWithProduct {
@@ -1925,13 +1933,7 @@ class LedgerRepository {
     await setSetting('block_sale_when_material_short', block ? 'true' : 'false');
   }
 
-  int _computeLineVatCents(SaleLineItem item) {
-    if (!item.product.hasVat) return 0;
-    final unitVat = (item.unitPriceCents == item.product.sellPriceCents && item.product.vatCents > 0)
-        ? item.product.vatCents
-        : VatCalculator.vatFromInclusivePrice(item.unitPriceCents);
-    return ((item.qtyMilli.abs() * unitVat) + 500) ~/ 1000;
-  }
+  int _computeLineVatCents(SaleLineItem item) => item.vatCents;
 
   Future<bool> getVatEnabled() async {
     final val = await getSetting('vat_enabled', defaultValue: 'true');
