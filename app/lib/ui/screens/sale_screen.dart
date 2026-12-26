@@ -13,6 +13,7 @@ import '../../utils/quantity_formatter.dart';
 import '../theme.dart';
 import '../widgets/location_selector_chip.dart';
 import '../widgets/payment_step_sheet.dart';
+import 'barcode_scanner_screen.dart';
 
 enum ProductSortMode {
   alphabet,
@@ -22,11 +23,13 @@ enum ProductSortMode {
 class SaleScreen extends StatefulWidget {
   final LedgerRepository repository;
   final VoidCallback? onMutation;
+  final Future<String?> Function(BuildContext context)? barcodeScanner;
 
   const SaleScreen({
     super.key,
     required this.repository,
     this.onMutation,
+    this.barcodeScanner,
   });
 
   @override
@@ -119,6 +122,103 @@ class _SaleScreenState extends State<SaleScreen> {
     });
 
     return list;
+  }
+
+  Future<void> _scanBarcode() async {
+    final Future<String?> scanFuture = widget.barcodeScanner != null
+        ? widget.barcodeScanner!(context)
+        : Navigator.of(context).push<String>(
+            MaterialPageRoute(
+              builder: (_) => const BarcodeScannerScreen(),
+            ),
+          );
+    final scanned = await scanFuture;
+
+    if (!mounted || scanned == null || scanned.trim().isEmpty) return;
+
+    final code = scanned.trim();
+    final normalized = code.toLowerCase();
+    final isAm = Localizations.localeOf(context).languageCode == 'am';
+
+    // Exact SKU match first
+    final exactMatches = _products
+        .where((item) => item.product.sku?.trim().toLowerCase() == normalized)
+        .toList();
+
+    if (exactMatches.length == 1) {
+      final product = exactMatches.first.product;
+      HapticFeedback.lightImpact();
+
+      if (product.askPrice) {
+        await _promptQuantityAndPrice(product);
+        return;
+      }
+
+      setState(() {
+        final existingIdx = _cart.indexWhere(
+          (item) =>
+              item.product.id == product.id &&
+              item.unitPriceCents == product.sellPriceCents,
+        );
+        if (existingIdx >= 0) {
+          final existing = _cart[existingIdx];
+          _cart[existingIdx] = SaleLineItem(
+            product: product,
+            qtyMilli: existing.qtyMilli + 1000,
+            unitPriceCents: product.sellPriceCents,
+          );
+        } else {
+          _cart.add(
+            SaleLineItem(
+              product: product,
+              qtyMilli: 1000,
+              unitPriceCents: product.sellPriceCents,
+            ),
+          );
+        }
+      });
+
+      if (mounted) {
+        ScaffoldMessenger.of(context)
+          ..hideCurrentSnackBar()
+          ..showSnackBar(
+            SnackBar(
+              duration: const Duration(seconds: 2),
+              backgroundColor: Colors.green.shade700,
+              content: Text(
+                isAm
+                    ? '✅ "${product.displayName}" ወደ ቅርጫት ተጨምሯል'
+                    : '✅ Added "${product.displayName}" to cart',
+              ),
+              action: SnackBarAction(
+                label: isAm ? 'ብዛት ቀይር' : 'Edit Qty',
+                textColor: Colors.white,
+                onPressed: () => _promptQuantityAndPrice(product),
+              ),
+            ),
+          );
+      }
+      return;
+    }
+
+    if (exactMatches.length > 1) {
+      _searchController.text = code;
+      setState(() => _searchQuery = code);
+      return;
+    }
+
+    ScaffoldMessenger.of(context)
+      ..hideCurrentSnackBar()
+      ..showSnackBar(
+        SnackBar(
+          backgroundColor: Colors.orange.shade800,
+          content: Text(
+            isAm
+                ? 'ለባርኮድ "$code" የተመዘገበ ዕቃ አልተገኘም'
+                : 'No product found for barcode "$code"',
+          ),
+        ),
+      );
   }
 
   Future<void> _promptQuantityAndPrice(Product product) async {
@@ -867,6 +967,12 @@ class _SaleScreenState extends State<SaleScreen> {
               setState(() => _activeLocation = loc);
               _loadData();
             },
+          ),
+          IconButton(
+            key: const Key('sale_barcode_scan_btn'),
+            icon: const Icon(Icons.camera_alt_outlined),
+            tooltip: isAm ? 'ባርኮድ ስካን' : 'Scan Barcode',
+            onPressed: _scanBarcode,
           ),
           IconButton(
             icon: Badge.count(

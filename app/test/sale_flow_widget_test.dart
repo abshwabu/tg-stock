@@ -295,4 +295,47 @@ void main() {
     expect(find.descendant(of: summary, matching: find.text('Total')), findsOneWidget);
     expect(find.descendant(of: summary, matching: find.text('280.00 ETB')), findsOneWidget);
   });
+
+  testWidgets('SaleScreen barcode camera button scans SKU into cart and handles unknown barcode', (WidgetTester tester) async {
+    await repo.createProduct(
+      name: 'Tea Pack',
+      sku: '8901234567890',
+      sellPriceCents: 12000,
+      openingStockMilli: 10000,
+      unit: 'pcs',
+    );
+
+    final scanQueue = <String?>['8901234567890', '8901234567890', 'UNKNOWN-999'];
+    var scanIdx = 0;
+
+    await tester.pumpWidget(
+      MaterialApp(
+        home: SaleScreen(
+          repository: repo,
+          barcodeScanner: (_) async => scanIdx < scanQueue.length ? scanQueue[scanIdx++] : null,
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    final scanBtn = find.byKey(const Key('sale_barcode_scan_btn'));
+    expect(scanBtn, findsOneWidget);
+
+    // 1st scan: adds 1 pcs (120.00 ETB)
+    await tester.tap(scanBtn);
+    await tester.pumpAndSettle();
+    expect(find.textContaining('🛒 1 pcs'), findsOneWidget);
+    expect(find.text('120.00 ETB'), findsOneWidget);
+
+    // 2nd scan: increments to 2 pcs (240.00 ETB)
+    await tester.tap(scanBtn);
+    await tester.pumpAndSettle();
+    expect(find.textContaining('🛒 2 pcs'), findsOneWidget);
+    expect(find.text('240.00 ETB'), findsOneWidget);
+
+    // 3rd scan: unknown barcode displays feedback SnackBar
+    await tester.tap(scanBtn);
+    await tester.pumpAndSettle();
+    expect(find.text('No product found for barcode "UNKNOWN-999"'), findsOneWidget);
+  });
 }
