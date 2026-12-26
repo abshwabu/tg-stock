@@ -10,6 +10,7 @@ import '../../utils/quantity_formatter.dart';
 import '../theme.dart';
 import '../widgets/empty_state_widget.dart';
 import 'income_expense_screen.dart';
+import 'profit_screen.dart';
 
 enum ReportRange {
   today,
@@ -304,6 +305,34 @@ class _ReportsScreenState extends State<ReportsScreen> {
             ),
             const Divider(height: 1),
           ],
+
+          Padding(
+            padding: const EdgeInsets.fromLTRB(16, 10, 16, 6),
+            child: FilledButton.icon(
+              style: FilledButton.styleFrom(
+                backgroundColor: const Color(0xFF0F766E),
+                foregroundColor: Colors.white,
+                minimumSize: const Size.fromHeight(46),
+                shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
+              ),
+              onPressed: () {
+                Navigator.of(context).push(
+                  MaterialPageRoute(
+                    builder: (ctx) => ProfitScreen(
+                      repository: widget.repository,
+                    ),
+                  ),
+                );
+              },
+              icon: const Icon(Icons.trending_up_rounded, size: 20),
+              label: Text(
+                Localizations.localeOf(context).languageCode == 'om'
+                    ? "Bu'aa Ilaali"
+                    : (isAm ? 'ትርፍ እይ' : 'See Profit'),
+                style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 14),
+              ),
+            ),
+          ),
 
           Expanded(
             child: _isLoading
