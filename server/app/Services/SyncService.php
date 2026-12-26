@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace App\Services;
 
+use App\Jobs\SendPaymentVerificationStatusJob;
 use App\Models\CashFlowEntry;
 use App\Models\Change;
 use App\Models\Customer;
@@ -104,6 +105,7 @@ class SyncService
         $saleItems = [];
         $movementItems = [];
         $paymentItems = [];
+        $paymentVerificationItems = [];
         $cashFlowItems = [];
         $otherItems = [];
 
@@ -123,6 +125,8 @@ class SyncService
                 $movementItems[] = $item;
             } elseif ($entity === 'payment') {
                 $paymentItems[] = $item;
+            } elseif ($entity === 'payment_verification') {
+                $paymentVerificationItems[] = $item;
             } elseif ($entity === 'cash_flow' || $entity === 'cash_flow_entry') {
                 $cashFlowItems[] = $item;
             } else {
@@ -138,6 +142,7 @@ class SyncService
             $saleItems,
             $movementItems,
             $paymentItems,
+            $paymentVerificationItems,
             $cashFlowItems,
             $otherItems
         );
@@ -365,6 +370,8 @@ class SyncService
             $this->processSaleChange($device, $user, $shopId, $id, $op, $data, $clientTs, $nowMs, $item, $accepted, $rejected, $paymentItems, $newAcceptedSales);
         } elseif ($entity === 'payment') {
             $this->processPaymentChange($device, $user, $shopId, $id, $op, $data, $clientTs, $nowMs, $item, $accepted, $rejected);
+        } elseif ($entity === 'payment_verification') {
+            $this->processPaymentVerificationChange($device, $user, $shopId, $id, $op, $data, $nowMs, $accepted, $rejected);
         } elseif ($entity === 'payment_provider') {
             $this->processPaymentProviderChange($device, $user, $shopId, $id, $op, $data, $clientTs, $nowMs, $item, $accepted, $rejected);
         } elseif ($entity === 'cash_flow' || $entity === 'cash_flow_entry') {
@@ -956,6 +963,89 @@ class SyncService
             'entity' => 'payment',
             'entity_id' => $payment->id,
         ]);
+
+        $accepted[] = $id;
+    }
+
+    /**
+     * Ingest a status-only payment verification result computed locally on the owner's phone.
+     * The server performs NO SMS verification and accepts ONLY status metadata.
+     */
+    protected function processPaymentVerificationChange(
+        Device $device,
+        ?User $user,
+        string $shopId,
+        string $id,
+        string $op,
+        array $data,
+        int $nowMs,
+        array &$accepted,
+        array &$rejected
+    ): void {
+        if ($op === 'delete') {
+            $rejected[] = ['id' => $id, 'reason' => 'Payment verification status cannot be deleted.'];
+            return;
+        }
+
+        $allowedFields = ['id', 'verification_status', 'verified_at_ms'];
+        $unknown = array_diff(array_keys($data), $allowedFields);
+        if (!empty($unknown)) {
+            $rejected[] = ['id' => $id, 'reason' => 'Unknown field(s) in payment_verification data: ' . implode(', ', $unknown)];
+            return;
+        }
+
+        if ($user === null || !in_array($user->role, ['owner', 'admin'], true)) {
+            $rejected[] = ['id' => $id, 'reason' => 'forbidden_permission: Only shop owner can relay payment verification status.'];
+            return;
+        }
+
+        $status = (string) ($data['verification_status'] ?? '');
+        if (!in_array($status, ['verified', 'unverified'], true)) {
+            $rejected[] = ['id' => $id, 'reason' => "Invalid verification_status [{$status}]."];
+            return;
+        }
+
+        /** @var Payment|null $payment */
+        $payment = Payment::withoutGlobalScope(ShopScope::class)
+            ->where('shop_id', $shopId)
+            ->where('id', $id)
+            ->first();
+
+        if ($payment === null) {
+            $rejected[] = ['id' => $id, 'reason' => 'unknown_reference'];
+            return;
+        }
+
+        // Do not downgrade an already verified payment back to unverified
+        if ($payment->verification_status === 'verified' && $status !== 'verified') {
+            $accepted[] = $id;
+            return;
+        }
+
+        $changed = $payment->verification_status !== $status;
+        $verifiedAtMs = $status === 'verified'
+            ? (int) ($data['verified_at_ms'] ?? $nowMs)
+            : null;
+
+        $payment->verification_status = $status;
+        $payment->verified_at_ms = $verifiedAtMs;
+        $payment->save();
+
+        if ($changed) {
+            Change::withoutGlobalScope(ShopScope::class)->create([
+                'shop_id' => $shopId,
+                'device_id' => $device->id,
+                'entity' => 'payment_verification',
+                'entity_id' => $payment->id,
+            ]);
+
+            SendPaymentVerificationStatusJob::dispatchAfterResponse(
+                $shopId,
+                $payment->id,
+                $status,
+                (string) $user->id
+            );
+        }
 
         $accepted[] = $id;
     }
@@ -2049,7 +2139,42 @@ class SyncService
                     'provider_key' => $p->provider_key,
                     'amount_cents' => (int) $p->amount_cents,
                     'reference' => $p->reference,
+                    'verification_status' => $p->verification_status,
+                    'verified_at_ms' => $p->verified_at_ms !== null ? (int) $p->verified_at_ms : null,
                     'received_at' => (int) $p->received_at_ms,
+                ],
+                'cursor' => $change->seq,
+            ];
+        }
+
+        if ($change->entity === 'payment_verification') {
+            /** @var Payment|null $p */
+            $p = Payment::withoutGlobalScope(ShopScope::class)
+                ->where('shop_id', $shopId)
+                ->where('id', $change->entity_id)
+                ->first();
+
+            if ($p === null || $p->verification_status === null) {
+                return null;
+            }
+
+            if (!$isOwner && !$hasDubeView) {
+                $isCreator = ($p->user_id !== null && (string) $p->user_id === (string) $device->user_id)
+                    || ($p->device_id !== null && (string) $p->device_id === (string) $device->id);
+
+                if (!$isCreator) {
+                    return null;
+                }
+            }
+
+            return [
+                'id' => $p->id,
+                'entity' => 'payment_verification',
+                'op' => 'upsert',
+                'data' => [
+                    'id' => $p->id,
+                    'verification_status' => $p->verification_status,
+                    'verified_at_ms' => $p->verified_at_ms !== null ? (int) $p->verified_at_ms : null,
                 ],
                 'cursor' => $change->seq,
             ];

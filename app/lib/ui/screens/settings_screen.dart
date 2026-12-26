@@ -19,6 +19,7 @@ import '../../services/integrity_checker.dart';
 import '../../services/licensing/install_id_service.dart';
 import '../../services/licensing/license_gate.dart';
 import '../../services/notification_service.dart';
+import '../../services/payment_verification_service.dart';
 import '../../services/sync_engine.dart';
 import '../../utils/quantity_formatter.dart';
 import '../widgets/warehouse_setup_sheet.dart';
@@ -102,6 +103,10 @@ class _SettingsScreenState extends State<SettingsScreen> {
   List<String> _paymentMethodsEnabled = ['cash', 'bank', 'wallet', 'dube'];
   int _dubeDefaultDays = 14;
   bool _requireReference = false;
+  bool _smsVerificationEnabled = false;
+  bool _smsPermissionGranted = false;
+  int _indexedBankSmsCount = 0;
+  bool _isScanningSms = false;
 
   // Locations state
   bool _locationsEnabled = false;
@@ -185,6 +190,12 @@ class _SettingsScreenState extends State<SettingsScreen> {
     final dubeTime = await widget.repository.getDubeReminderTime();
     final vatEnabled = await widget.repository.getVatEnabled();
 
+    final payVerifSvc = PaymentVerificationService.instance ??
+        PaymentVerificationService(db: widget.db, authStorage: widget.authStorage);
+    final smsEnabled = await payVerifSvc.isEnabled();
+    final smsPerm = await payVerifSvc.hasPermission();
+    final smsCount = await widget.db.countBankSmsRecords();
+
     if (mounted) {
       setState(() {
         _isOnline = online;
@@ -211,6 +222,9 @@ class _SettingsScreenState extends State<SettingsScreen> {
         _paymentMethodsEnabled = payMethods;
         _dubeDefaultDays = dubeDays;
         _requireReference = reqRef;
+        _smsVerificationEnabled = smsEnabled;
+        _smsPermissionGranted = smsPerm;
+        _indexedBankSmsCount = smsCount;
         _dubeReminderTime = dubeTime;
         _locationsEnabled = locEnabled;
         _transferRequiresReceipt = reqReceipt;
@@ -1302,6 +1316,107 @@ class _SettingsScreenState extends State<SettingsScreen> {
                           await _loadAllSettings();
                         },
                       ),
+                      const Divider(height: 1),
+                      SwitchListTile(
+                        secondary: const Icon(Icons.verified_outlined),
+                        title: Text(
+                          isAm
+                              ? 'የባንክ ኤስኤምኤስ ክፍያ ማረጋገጫ (ኦፍላይን)'
+                              : 'SMS Payment Verification (Offline)',
+                        ),
+                        subtitle: Text(
+                          isAm
+                              ? 'የባንክ/ዋሌት ኤስኤምኤስ በስልክዎ ላይ በራስ-ሰር አንብቦ መለያ ቁጥር፣ መጠን እና ቀን ያረጋግጣል። ውጤቱ ብቻ ለሠራተኛ ስልክ ይላካል።'
+                              : 'Parses bank & wallet SMS offline on this phone by ref, amount & date. Sends only Verified/Unverified status to employee devices.',
+                        ),
+                        value: _smsVerificationEnabled,
+                        onChanged: (val) async {
+                          final svc = PaymentVerificationService.instance ??
+                              PaymentVerificationService(
+                                db: widget.db,
+                                authStorage: widget.authStorage,
+                                onOutboxQueued: () => widget.syncEngine.notifyLocalMutation(),
+                              );
+                          if (val) {
+                            final granted = await svc.enableWithPermission();
+                            if (!granted && mounted) {
+                              ScaffoldMessenger.of(this.context).showSnackBar(
+                                SnackBar(
+                                  content: Text(
+                                    isAm
+                                        ? 'የኤስኤምኤስ ፍቃድ አልተሰጠም።'
+                                        : 'SMS permission was not granted.',
+                                  ),
+                                ),
+                              );
+                            }
+                          } else {
+                            await svc.setEnabled(false);
+                          }
+                          await _loadAllSettings();
+                        },
+                      ),
+                      if (_smsVerificationEnabled) ...[
+                        const Divider(height: 1),
+                        ListTile(
+                          leading: Icon(
+                            _smsPermissionGranted ? Icons.mark_email_read_outlined : Icons.warning_amber_rounded,
+                            color: _smsPermissionGranted ? Colors.green : Colors.orange,
+                          ),
+                          title: Text(
+                            isAm ? 'ኤስኤምኤስ አሁን ፈትሽ' : 'Scan & Verify SMS Now',
+                          ),
+                          subtitle: Text(
+                            _smsPermissionGranted
+                                ? (isAm
+                                    ? 'የተመዘገቡ የባንክ ኤስኤምኤሶች: $_indexedBankSmsCount (በስልክ ላይ ብቻ)'
+                                    : 'Indexed bank SMS: $_indexedBankSmsCount (stored locally only)')
+                                : (isAm
+                                    ? 'የኤስኤምኤስ ፍቃድ አልተሰጠም — ለመፍቀድ ይጫኑ'
+                                    : 'SMS permission missing — tap to grant'),
+                          ),
+                          trailing: _isScanningSms
+                              ? const SizedBox(
+                                  width: 18,
+                                  height: 18,
+                                  child: CircularProgressIndicator(strokeWidth: 2),
+                                )
+                              : const Icon(Icons.refresh),
+                          onTap: _isScanningSms
+                              ? null
+                              : () async {
+                                  setState(() => _isScanningSms = true);
+                                  try {
+                                    final svc = PaymentVerificationService.instance ??
+                                        PaymentVerificationService(
+                                          db: widget.db,
+                                          authStorage: widget.authStorage,
+                                          onOutboxQueued: () => widget.syncEngine.notifyLocalMutation(),
+                                        );
+                                    if (!await svc.hasPermission()) {
+                                      await svc.enableWithPermission();
+                                    } else {
+                                      final res = await svc.scanInboxAndVerify(fullRescan: true);
+                                      if (mounted) {
+                                        ScaffoldMessenger.of(this.context).showSnackBar(
+                                          SnackBar(
+                                            backgroundColor: res.newlyVerified > 0 ? Colors.green : null,
+                                            content: Text(
+                                              isAm
+                                                  ? 'የተፈተሹ ኤስኤምኤስ: ${res.smsParsed} • የተረጋገጡ: ${res.newlyVerified}'
+                                                  : 'Parsed ${res.smsParsed} bank SMS • Verified ${res.newlyVerified} payment(s)',
+                                            ),
+                                          ),
+                                        );
+                                      }
+                                    }
+                                    await _loadAllSettings();
+                                  } finally {
+                                    if (mounted) setState(() => _isScanningSms = false);
+                                  }
+                                },
+                        ),
+                      ],
                       const Divider(height: 1),
                       ListTile(
                         leading: const Icon(Icons.star_outline),

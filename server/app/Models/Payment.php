@@ -27,6 +27,8 @@ class Payment extends Model
         'provider_key',
         'amount_cents',
         'reference',
+        'verification_status',
+        'verified_at_ms',
         'received_at_ms',
         'created_at_ms',
         'server_seq',
@@ -34,6 +36,7 @@ class Payment extends Model
 
     protected $casts = [
         'amount_cents' => 'integer',
+        'verified_at_ms' => 'integer',
         'received_at_ms' => 'integer',
         'created_at_ms' => 'integer',
         'server_seq' => 'integer',

@@ -3,6 +3,7 @@ import 'package:intl/intl.dart';
 
 import '../../database/app_database.dart';
 import '../../repositories/ledger_repository.dart';
+import '../../services/payment_verification_service.dart';
 import '../../utils/money_formatter.dart';
 import '../../utils/phone_validator.dart';
 import '../../utils/quantity_formatter.dart';
@@ -342,6 +343,19 @@ class _PaymentStepSheetState extends State<PaymentStepSheet> {
         paidProviderKey: paidProviderKey,
         reference: _selectedMethod == 'dube' ? _dubePaidRefCtrl.text.trim() : _referenceCtrl.text.trim(),
       );
+
+      // Immediately verify bank/wallet payments offline if SMS verification is enabled on this phone
+      final isDigital = _selectedMethod == 'bank' ||
+          _selectedMethod == 'wallet' ||
+          (_selectedMethod == 'dube' &&
+              _dubePaidNowCents > 0 &&
+              (_dubePaidMethod == 'bank' || _dubePaidMethod == 'wallet'));
+      if (isDigital) {
+        final svc = PaymentVerificationService.instance;
+        if (svc != null && await svc.isEnabled() && await svc.hasPermission()) {
+          await svc.scanInboxAndVerify(fullRescan: false);
+        }
+      }
 
       if (mounted) {
         Navigator.of(context).pop();

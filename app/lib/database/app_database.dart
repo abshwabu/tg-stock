@@ -9,8 +9,10 @@ import 'package:path_provider/path_provider.dart';
 import '../utils/quantity_formatter.dart';
 import '../utils/uuid_generator.dart';
 import 'cash_flow_entry.dart';
+import 'payment_verification_models.dart';
 
 export 'cash_flow_entry.dart';
+export 'payment_verification_models.dart';
 
 part 'app_database.g.dart';
 
@@ -278,6 +280,7 @@ class AppDatabase extends _$AppDatabase {
       await m.createAll();
       await _createIndexes();
       await _createCashFlowTable();
+      await _createPaymentVerificationTables();
       await _seedDefaultLocationIfEmpty();
       await _seedStarterPaymentProviders();
       await _seedDefaultPaymentSettings();
@@ -372,6 +375,7 @@ class AppDatabase extends _$AppDatabase {
       await customStatement('PRAGMA foreign_keys = ON;');
       await _createIndexes();
       await _createCashFlowTable();
+      await _createPaymentVerificationTables();
       await _cleanupInvalidNonStockableAdjustMovements();
     },
   );
@@ -2151,6 +2155,231 @@ class AppDatabase extends _$AppDatabase {
       netCents: income - expense,
       count: count,
     );
+  }
+
+  // --- Offline Bank SMS Records & Payment Verification (Local-First) ---
+
+  Future<void> _createPaymentVerificationTables() async {
+    await customStatement('''
+      CREATE TABLE IF NOT EXISTS bank_sms_records (
+        id TEXT PRIMARY KEY,
+        sender TEXT NOT NULL,
+        provider_key TEXT,
+        reference TEXT NOT NULL,
+        reference_normalized TEXT NOT NULL,
+        alt_reference_normalized TEXT,
+        amount_cents INTEGER NOT NULL,
+        tx_date_ms INTEGER NOT NULL,
+        sms_date_ms INTEGER NOT NULL,
+        created_at_ms INTEGER NOT NULL
+      );
+    ''');
+    await customStatement(
+      'CREATE INDEX IF NOT EXISTS idx_bank_sms_ref_norm ON bank_sms_records(reference_normalized);',
+    );
+    await customStatement(
+      'CREATE INDEX IF NOT EXISTS idx_bank_sms_alt_ref_norm ON bank_sms_records(alt_reference_normalized);',
+    );
+    await customStatement(
+      'CREATE INDEX IF NOT EXISTS idx_bank_sms_tx_date ON bank_sms_records(tx_date_ms);',
+    );
+
+    await customStatement('''
+      CREATE TABLE IF NOT EXISTS payment_verifications (
+        payment_id TEXT PRIMARY KEY,
+        status TEXT NOT NULL,
+        verified_at_ms INTEGER,
+        source TEXT NOT NULL DEFAULT 'local_sms',
+        matched_sms_id TEXT,
+        matched_sender TEXT,
+        updated_at_ms INTEGER NOT NULL
+      );
+    ''');
+    await customStatement(
+      'CREATE INDEX IF NOT EXISTS idx_payment_verifications_status ON payment_verifications(status);',
+    );
+    await customStatement(
+      'CREATE INDEX IF NOT EXISTS idx_payment_verifications_sms ON payment_verifications(matched_sms_id);',
+    );
+  }
+
+  Future<void> insertBankSmsRecord(BankSmsRecord record) async {
+    await customStatement(
+      '''
+      INSERT OR IGNORE INTO bank_sms_records
+        (id, sender, provider_key, reference, reference_normalized, alt_reference_normalized, amount_cents, tx_date_ms, sms_date_ms, created_at_ms)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?);
+      ''',
+      [
+        record.id,
+        record.sender,
+        record.providerKey,
+        record.reference,
+        record.referenceNormalized,
+        record.altReferenceNormalized,
+        record.amountCents,
+        record.txDateMs,
+        record.smsDateMs,
+        record.createdAtMs,
+      ],
+    );
+  }
+
+  Future<int> countBankSmsRecords() async {
+    final row = await customSelect(
+      'SELECT COUNT(*) AS cnt FROM bank_sms_records;',
+    ).getSingle();
+    return row.read<int>('cnt');
+  }
+
+  /// Fast indexed lookup for candidate bank SMS records matching [refNorm] and [amountCents].
+  /// Also matches BOA/CBE FT prefix (e.g., 12-char FT ref vs 17-char slip ref).
+  Future<List<BankSmsRecord>> findMatchingBankSmsRecords({
+    required String refNorm,
+    required int amountCents,
+  }) async {
+    final rows = await customSelect(
+      '''
+      SELECT * FROM bank_sms_records
+      WHERE amount_cents = ?
+        AND (
+          reference_normalized = ?
+          OR alt_reference_normalized = ?
+          OR (LENGTH(?) >= 10 AND reference_normalized LIKE ? || '%')
+          OR (LENGTH(reference_normalized) >= 10 AND ? LIKE reference_normalized || '%')
+        )
+      ORDER BY tx_date_ms DESC;
+      ''',
+      variables: [
+        Variable(amountCents),
+        Variable(refNorm),
+        Variable(refNorm),
+        Variable(refNorm),
+        Variable(refNorm),
+        Variable(refNorm),
+      ],
+    ).get();
+    return rows.map((r) => BankSmsRecord.fromRow(r.data)).toList();
+  }
+
+  /// Returns true if [smsId] has already been bound to a DIFFERENT verified payment.
+  Future<bool> isSmsAlreadyClaimedByAnotherPayment(
+    String smsId,
+    String currentPaymentId,
+  ) async {
+    final rows = await customSelect(
+      '''
+      SELECT payment_id FROM payment_verifications
+      WHERE matched_sms_id = ?
+        AND status = 'verified'
+        AND payment_id != ?
+      LIMIT 1;
+      ''',
+      variables: [Variable(smsId), Variable(currentPaymentId)],
+    ).get();
+    return rows.isNotEmpty;
+  }
+
+  Future<void> upsertPaymentVerification(
+    PaymentVerificationRecord record, {
+    bool queueStatusOutbox = false,
+  }) async {
+    await transaction(() async {
+      await customStatement(
+        '''
+        INSERT INTO payment_verifications
+          (payment_id, status, verified_at_ms, source, matched_sms_id, matched_sender, updated_at_ms)
+        VALUES (?, ?, ?, ?, ?, ?, ?)
+        ON CONFLICT(payment_id) DO UPDATE SET
+          status = excluded.status,
+          verified_at_ms = excluded.verified_at_ms,
+          source = excluded.source,
+          matched_sms_id = COALESCE(excluded.matched_sms_id, payment_verifications.matched_sms_id),
+          matched_sender = COALESCE(excluded.matched_sender, payment_verifications.matched_sender),
+          updated_at_ms = excluded.updated_at_ms;
+        ''',
+        [
+          record.paymentId,
+          record.status,
+          record.verifiedAtMs,
+          record.source,
+          record.matchedSmsId,
+          record.matchedSender,
+          record.updatedAtMs,
+        ],
+      );
+
+      if (queueStatusOutbox) {
+        // Send ONLY the status result (never any SMS body or bank details).
+        await customStatement(
+          "DELETE FROM outbox_entries WHERE entity = 'payment_verification' AND entity_id = ? AND status = 'pending';",
+          [record.paymentId],
+        );
+        await into(outboxEntries).insert(
+          OutboxEntriesCompanion.insert(
+            id: UuidGenerator.v7(),
+            entity: 'payment_verification',
+            entityId: record.paymentId,
+            op: 'upsert',
+            payloadJson: jsonEncode({
+              'id': record.paymentId,
+              'verification_status': record.status,
+              'verified_at_ms': record.verifiedAtMs,
+            }),
+            clientTs: record.updatedAtMs,
+            createdAt: record.updatedAtMs,
+          ),
+        );
+      }
+    });
+  }
+
+  Future<PaymentVerificationRecord?> getPaymentVerification(String paymentId) async {
+    final rows = await customSelect(
+      'SELECT * FROM payment_verifications WHERE payment_id = ? LIMIT 1;',
+      variables: [Variable(paymentId)],
+    ).get();
+    if (rows.isEmpty) return null;
+    return PaymentVerificationRecord.fromRow(rows.first.data);
+  }
+
+  Future<Map<String, PaymentVerificationRecord>> getAllPaymentVerifications() async {
+    final rows = await customSelect('SELECT * FROM payment_verifications;').get();
+    final result = <String, PaymentVerificationRecord>{};
+    for (final r in rows) {
+      final rec = PaymentVerificationRecord.fromRow(r.data);
+      result[rec.paymentId] = rec;
+    }
+    return result;
+  }
+
+  /// Lists positive bank/wallet payments that are not yet verified.
+  Future<List<Payment>> listUnverifiedDigitalPayments() async {
+    final rows = await customSelect(
+      '''
+      SELECT p.* FROM payments p
+      LEFT JOIN payment_verifications pv ON pv.payment_id = p.id
+      WHERE p.method IN ('bank', 'wallet')
+        AND p.amount_cents > 0
+        AND (pv.status IS NULL OR pv.status != 'verified')
+      ORDER BY p.received_at_ms DESC;
+      ''',
+    ).get();
+    return rows.map((r) {
+      final d = r.data;
+      return Payment(
+        id: d['id'] as String,
+        saleId: d['sale_id'] as String?,
+        customerId: d['customer_id'] as String?,
+        locationId: d['location_id'] as String?,
+        method: d['method'] as String,
+        providerKey: d['provider_key'] as String?,
+        amountCents: (d['amount_cents'] as num).toInt(),
+        reference: d['reference'] as String?,
+        receivedAtMs: (d['received_at_ms'] as num).toInt(),
+        createdAtMs: (d['created_at_ms'] as num).toInt(),
+      );
+    }).toList();
   }
 }
 

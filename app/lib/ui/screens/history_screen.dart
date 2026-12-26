@@ -6,6 +6,7 @@ import 'package:intl/intl.dart';
 import '../../database/app_database.dart';
 import '../../repositories/ledger_repository.dart';
 import '../../services/backup_service.dart';
+import '../../services/payment_verification_service.dart';
 import '../../utils/money_formatter.dart';
 import '../../utils/quantity_formatter.dart';
 import '../theme.dart';
@@ -17,12 +18,14 @@ class HistoryScreen extends StatefulWidget {
   final LedgerRepository repository;
   final VoidCallback? onMutation;
   final BackupService? backupService;
+  final PaymentVerificationService? paymentVerificationService;
 
   const HistoryScreen({
     super.key,
     required this.repository,
     this.onMutation,
     this.backupService,
+    this.paymentVerificationService,
   });
 
   @override
@@ -32,10 +35,14 @@ class HistoryScreen extends StatefulWidget {
 class _HistoryScreenState extends State<HistoryScreen> with SingleTickerProviderStateMixin {
   late final TabController _tabController;
   late final BackupService _backupService;
+  PaymentVerificationService? _verificationService;
+  bool _ownsVerificationService = false;
   String _selectedFilter = 'all';
   Timer? _countdownTimer;
   List<SaleWithDetails> _salesList = [];
+  Map<String, PaymentVerificationRecord> _verifications = {};
   bool _isLoadingSales = true;
+  bool _isVerifyingSms = false;
 
   @override
   void initState() {
@@ -43,14 +50,33 @@ class _HistoryScreenState extends State<HistoryScreen> with SingleTickerProvider
     _tabController = TabController(length: 2, vsync: this);
     _backupService = widget.backupService ??
         BackupService(db: widget.repository.db, repository: widget.repository);
+    if (widget.paymentVerificationService != null) {
+      _verificationService = widget.paymentVerificationService;
+    } else if (PaymentVerificationService.instance != null) {
+      _verificationService = PaymentVerificationService.instance;
+    } else {
+      _verificationService = PaymentVerificationService(db: widget.repository.db);
+      _ownsVerificationService = true;
+    }
+    _verificationService?.revisionNotifier.addListener(_onVerificationUpdated);
     _countdownTimer = Timer.periodic(const Duration(seconds: 10), (_) {
       if (mounted) setState(() {});
     });
     _loadSales();
   }
 
+  void _onVerificationUpdated() {
+    if (mounted) {
+      _loadSales();
+    }
+  }
+
   @override
   void dispose() {
+    _verificationService?.revisionNotifier.removeListener(_onVerificationUpdated);
+    if (_ownsVerificationService) {
+      _verificationService?.dispose();
+    }
     _tabController.dispose();
     _countdownTimer?.cancel();
     super.dispose();
@@ -58,11 +84,83 @@ class _HistoryScreenState extends State<HistoryScreen> with SingleTickerProvider
 
   Future<void> _loadSales() async {
     final list = await widget.repository.listSalesWithDetails();
+    final verifs = await widget.repository.db.getAllPaymentVerifications();
     if (mounted) {
       setState(() {
         _salesList = list;
+        _verifications = verifs;
         _isLoadingSales = false;
       });
+    }
+  }
+
+  Future<void> _runManualSmsVerification() async {
+    if (_isVerifyingSms) return;
+    final svc = _verificationService;
+    if (svc == null) return;
+    final isAm = Localizations.localeOf(context).languageCode == 'am';
+
+    var hasPerm = await svc.hasPermission();
+    if (!hasPerm && mounted) {
+      final ask = await showDialog<bool>(
+        context: context,
+        builder: (ctx) => AlertDialog(
+          title: Text(isAm ? 'የኤስኤምኤስ ፍቃድ ያስፈልጋል' : 'SMS Permission Required'),
+          content: Text(
+            isAm
+                ? 'የባንክ እና ዋሌት ክፍያዎችን በግብይት መለያ ቁጥር፣ መጠን እና ቀን በራስ-ሰር ለማረጋገጥ የኤስኤምኤስ ፍቃድ ያስፈልጋል።\n\nሁሉም የኤስኤምኤስ ንባብ እና ማረጋገጫ በስልክዎ ላይ ብቻ (ኦፍላይን) ይከናወናል፤ ምንም ኤስኤምኤስ ወደ ሰርቨር አይላክም።'
+                : 'To automatically verify Bank & Wallet payments by reference number, amount, and date, please allow SMS access.\n\nAll SMS parsing and checking happens 100% offline on this phone. Raw SMS messages are never sent to any server.',
+          ),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.of(ctx).pop(false),
+              child: Text(isAm ? 'ይቅር' : 'Cancel'),
+            ),
+            FilledButton(
+              onPressed: () => Navigator.of(ctx).pop(true),
+              child: Text(isAm ? 'ፍቃድ ስጥ' : 'Allow SMS'),
+            ),
+          ],
+        ),
+      );
+      if (ask != true) return;
+      hasPerm = await svc.enableWithPermission();
+      if (!hasPerm) {
+        if (mounted) {
+          ScaffoldMessenger.of(context).showSnackBar(
+            SnackBar(
+              content: Text(
+                isAm ? 'የኤስኤምኤስ ፍቃድ አልተሰጠም።' : 'SMS permission was not granted.',
+              ),
+            ),
+          );
+        }
+        return;
+      }
+    }
+
+    if (mounted) setState(() => _isVerifyingSms = true);
+    try {
+      final res = await svc.scanInboxAndVerify(fullRescan: false);
+      await _loadSales();
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            backgroundColor: res.newlyVerified > 0 ? Colors.green : null,
+            content: Text(
+              res.newlyVerified > 0
+                  ? (isAm
+                      ? '✅ ${res.newlyVerified} ክፍያ(ዎች) በኤስኤምኤስ ተረጋግጠዋል!'
+                      : '✅ Verified ${res.newlyVerified} payment(s) from bank SMS!')
+                  : (isAm
+                      ? 'የባንክ ኤስኤምኤስ ተፈትሿል (${res.stillUnverified} ያልተረጋገጡ)'
+                      : 'SMS checked (${res.stillUnverified} unverified remaining)'),
+            ),
+          ),
+        );
+      }
+    } finally {
+      if (mounted) setState(() => _isVerifyingSms = false);
     }
   }
 
@@ -352,6 +450,17 @@ class _HistoryScreenState extends State<HistoryScreen> with SingleTickerProvider
         title: Text(isAm ? 'ታሪክ እና መዝገብ' : 'History & Ledger'),
         actions: [
           IconButton(
+            icon: _isVerifyingSms
+                ? const SizedBox(
+                    width: 18,
+                    height: 18,
+                    child: CircularProgressIndicator(strokeWidth: 2),
+                  )
+                : const Icon(Icons.verified_outlined),
+            tooltip: isAm ? 'ክፍያዎችን በኤስኤምኤስ አረጋግጥ' : 'Verify Payments via SMS',
+            onPressed: _isVerifyingSms ? null : _runManualSmsVerification,
+          ),
+          IconButton(
             icon: const Icon(Icons.delete_sweep_outlined),
             tooltip: isAm ? 'ታሪክ አጽዳ' : 'Clear History',
             onPressed: _confirmClearHistory,
@@ -391,7 +500,13 @@ class _HistoryScreenState extends State<HistoryScreen> with SingleTickerProvider
     }
 
     return RefreshIndicator(
-      onRefresh: _loadSales,
+      onRefresh: () async {
+        final svc = _verificationService;
+        if (svc != null && await svc.isEnabled() && await svc.hasPermission()) {
+          await svc.scanInboxAndVerify(fullRescan: false);
+        }
+        await _loadSales();
+      },
       child: ListView.separated(
         padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
         itemCount: _salesList.length,
@@ -487,6 +602,73 @@ class _HistoryScreenState extends State<HistoryScreen> with SingleTickerProvider
                     ],
                   ),
                   const SizedBox(height: 6),
+                  ...() {
+                    final digitalPayments = s.payments
+                        .where((p) => (p.method == 'bank' || p.method == 'wallet') && p.amountCents > 0)
+                        .toList();
+                    if (digitalPayments.isEmpty) return const <Widget>[];
+                    final allVerified = digitalPayments.every(
+                      (p) => _verifications[p.id]?.isVerified == true,
+                    );
+                    final refs = digitalPayments
+                        .map((p) => p.reference?.trim() ?? '')
+                        .where((r) => r.isNotEmpty)
+                        .toList();
+                    final verifTokens = allVerified
+                        ? AppColors.successTokens(isDark)
+                        : AppColors.warningTokens(isDark);
+                    return <Widget>[
+                      Row(
+                        children: [
+                          Container(
+                            key: Key('payment_verification_badge_${sale.id}'),
+                            padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
+                            decoration: BoxDecoration(
+                              color: verifTokens.bg,
+                              borderRadius: BorderRadius.circular(6),
+                              border: Border.all(color: verifTokens.border, width: 0.8),
+                            ),
+                            child: Row(
+                              mainAxisSize: MainAxisSize.min,
+                              children: [
+                                Icon(
+                                  allVerified ? Icons.verified_rounded : Icons.gpp_maybe_outlined,
+                                  size: 13,
+                                  color: verifTokens.fg,
+                                ),
+                                const SizedBox(width: 4),
+                                Text(
+                                  allVerified
+                                      ? (isAm ? 'የተረጋገጠ ክፍያ' : 'Verified Payment')
+                                      : (isAm ? 'ያልተረጋገጠ' : 'Unverified'),
+                                  style: TextStyle(
+                                    fontSize: 11,
+                                    fontWeight: FontWeight.bold,
+                                    color: verifTokens.fg,
+                                  ),
+                                ),
+                              ],
+                            ),
+                          ),
+                          if (refs.isNotEmpty) ...[
+                            const SizedBox(width: 8),
+                            Expanded(
+                              child: Text(
+                                'Ref: ${refs.join(', ')}',
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
+                                style: TextStyle(
+                                  fontSize: 11.5,
+                                  color: Theme.of(context).colorScheme.onSurfaceVariant,
+                                ),
+                              ),
+                            ),
+                          ],
+                        ],
+                      ),
+                      const SizedBox(height: 6),
+                    ];
+                  }(),
                   Row(
                     mainAxisAlignment: MainAxisAlignment.spaceBetween,
                     children: [

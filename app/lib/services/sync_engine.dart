@@ -14,6 +14,7 @@ import 'licensing/clock_service.dart';
 import 'licensing/license_gate.dart';
 import 'licensing/license_models.dart';
 import 'licensing/license_storage.dart';
+import 'payment_verification_service.dart';
 
 enum SyncStatus {
   offline,
@@ -67,6 +68,7 @@ class SyncEngine {
   final LicenseGate? licenseGate;
   final ClockService? clockService;
   final LicenseStorage? licenseStorage;
+  Future<void> Function()? onPaymentsPulled;
 
   final ValueNotifier<SyncEngineState> stateNotifier;
 
@@ -87,6 +89,7 @@ class SyncEngine {
     this.licenseGate,
     this.clockService,
     this.licenseStorage,
+    this.onPaymentsPulled,
   }) : stateNotifier = ValueNotifier(
          const SyncEngineState(status: SyncStatus.offline),
        ) {
@@ -207,6 +210,7 @@ class SyncEngine {
       final serverUrl = await storage.getServerUrl();
       bool hasMoreServerChanges = true;
       bool hasMoreLocalChanges = true;
+      bool pulledDigitalPayments = false;
       final serverRejections = <String>[];
       final initialPending = await db.countPendingOutbox();
 
@@ -296,8 +300,11 @@ class SyncEngine {
             return;
           }
           // Stale conflicts and tie-breaker losses mean the server record is newer/winner.
-          // These are expected LWW resolutions, not fatal errors that pause sync.
-          if (!reason.contains('stale_conflict') && !reason.contains('tie_breaker_lost')) {
+          // Also ignore legacy server unknown-entity rejections for payment_verification.
+          if (!reason.contains('stale_conflict') &&
+              !reason.contains('tie_breaker_lost') &&
+              !reason.contains('Unknown entity') &&
+              !reason.contains('Unsupported entity')) {
             serverRejections.add('${rejection['id']}: $reason');
           }
         }
@@ -320,9 +327,11 @@ class SyncEngine {
             final reason = r['reason'] ?? 'Rejected';
             final outboxId = outboxIdMap[entityId];
             if (outboxId != null) {
-              if (reason.contains('stale_conflict') || reason.contains('tie_breaker_lost')) {
-                // LWW resolution: server has newer/winning version.
-                // Our change is superseded, so mark it accepted locally and clear from outbox.
+              if (reason.contains('stale_conflict') ||
+                  reason.contains('tie_breaker_lost') ||
+                  reason.contains('Unknown entity') ||
+                  reason.contains('Unsupported entity')) {
+                // LWW resolution or legacy server entity skip: clear from outbox.
                 acceptedOutboxIds.add(outboxId);
               } else {
                 rejectedOutboxList.add({'id': outboxId, 'reason': reason});
@@ -334,6 +343,13 @@ class SyncEngine {
 
           // C. Apply incoming server changes from other devices/bot
           for (final change in response.changes) {
+            if (change['entity'] == 'payment') {
+              final data = change['data'] as Map<String, dynamic>?;
+              final method = data?['method']?.toString();
+              if (method == 'bank' || method == 'wallet') {
+                pulledDigitalPayments = true;
+              }
+            }
             await _applyIncomingChange(change);
           }
 
@@ -393,6 +409,10 @@ class SyncEngine {
         progressText: null,
       );
 
+      if (pulledDigitalPayments && onPaymentsPulled != null) {
+        unawaited(onPaymentsPulled!());
+      }
+
       // Fetch latest shop license from server if paired
       if (licenseGate != null) {
         try {
@@ -449,6 +469,13 @@ class SyncEngine {
         final meData = await api.getMe(serverUrl: serverUrl, deviceToken: token);
         final userObj = meData['user'] as Map<String, dynamic>?;
         final meShopId = (userObj?['shop_id'] ?? meData['shop_id'])?.toString();
+        final meRole = (userObj?['role'] ?? meData['role'])?.toString();
+        if (meRole != null && meRole.isNotEmpty) {
+          await db.customStatement(
+            'INSERT OR REPLACE INTO app_settings (key, value) VALUES (?, ?);',
+            ['user_role', meRole],
+          );
+        }
         if (meShopId != null && meShopId.isNotEmpty) {
           shopUuid = meShopId;
           await licenseStorage?.savePairedShopUuid(meShopId);
@@ -707,6 +734,48 @@ class SyncEngine {
       await db
           .into(db.payments)
           .insert(payment, mode: InsertMode.insertOrIgnore);
+
+      final vStatus = data['verification_status']?.toString();
+      if (vStatus == PaymentVerificationRecord.statusVerified ||
+          vStatus == PaymentVerificationRecord.statusUnverified) {
+        final vAtMs = data['verified_at_ms'] is int
+            ? data['verified_at_ms'] as int
+            : int.tryParse(data['verified_at_ms']?.toString() ?? '');
+        await db.upsertPaymentVerification(
+          PaymentVerificationRecord(
+            paymentId: payId,
+            status: vStatus!,
+            verifiedAtMs: vAtMs,
+            source: 'owner_relay',
+            updatedAtMs: DateTime.now().toUtc().millisecondsSinceEpoch,
+          ),
+          queueStatusOutbox: false,
+        );
+        PaymentVerificationService.instance?.revisionNotifier.value++;
+      }
+      return;
+    }
+
+    if (entity == 'payment_verification') {
+      final payId = (data['id'] ?? change['id']) as String;
+      final vStatus = data['verification_status']?.toString();
+      if (vStatus == PaymentVerificationRecord.statusVerified ||
+          vStatus == PaymentVerificationRecord.statusUnverified) {
+        final vAtMs = data['verified_at_ms'] is int
+            ? data['verified_at_ms'] as int
+            : int.tryParse(data['verified_at_ms']?.toString() ?? '');
+        await db.upsertPaymentVerification(
+          PaymentVerificationRecord(
+            paymentId: payId,
+            status: vStatus!,
+            verifiedAtMs: vAtMs,
+            source: 'owner_relay',
+            updatedAtMs: DateTime.now().toUtc().millisecondsSinceEpoch,
+          ),
+          queueStatusOutbox: false,
+        );
+        PaymentVerificationService.instance?.revisionNotifier.value++;
+      }
       return;
     }
 

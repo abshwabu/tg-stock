@@ -14,6 +14,7 @@ import 'services/licensing/install_id_service.dart';
 import 'services/licensing/license_gate.dart';
 import 'services/licensing/license_notifications.dart';
 import 'services/licensing/license_storage.dart';
+import 'services/payment_verification_service.dart';
 import 'services/sync_engine.dart';
 import 'ui/screens/first_run_screen.dart';
 import 'ui/screens/home_screen.dart';
@@ -63,6 +64,24 @@ void main() {
     clockService: clockService,
     licenseStorage: licenseStorage,
   );
+
+  // Offline local SMS payment verification service.
+  // When this phone is the owner's phone and pulls employee payments via sync,
+  // it automatically checks them against local bank SMS and pushes ONLY the
+  // Verified/Unverified status result back via sync + Telegram bot.
+  final paymentVerificationService = PaymentVerificationService(
+    db: db,
+    authStorage: authStorage,
+    onOutboxQueued: () => syncEngine.notifyLocalMutation(),
+  );
+  PaymentVerificationService.instance = paymentVerificationService;
+  syncEngine.onPaymentsPulled = () async {
+    if (await paymentVerificationService.isEnabled() &&
+        await paymentVerificationService.hasPermission()) {
+      await paymentVerificationService.scanInboxAndVerify(fullRescan: false);
+    }
+  };
+  paymentVerificationService.initIfEnabled();
 
   runApp(InventoryApp(
     db: db,
