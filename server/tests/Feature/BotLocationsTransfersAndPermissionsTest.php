@@ -719,4 +719,241 @@ class BotLocationsTransfersAndPermissionsTest extends TestCase
                 && str_contains($request['text'], 'Store');
         });
     }
+
+    /**
+     * 10. Test permission editor emits <= 64-byte callback_data on every step/page,
+     * works end-to-end using actual emitted buttons, clears stale overrides on preset switch,
+     * and handles Oromo ('om') locale without crashing.
+     */
+    public function test_permission_editor_emitted_callbacks_respect_telegram_64_byte_limit(): void
+    {
+        $ownerChatId = 900001;
+        $targetUserId = $this->salesperson->id;
+        $initialVersion = (int) ($this->salesperson->perm_version ?? 0);
+
+        $assertAllCallbackDataWithinLimit = function () {
+            $recorded = Http::recorded();
+            $lastEdit = null;
+            foreach ($recorded as [$request, $response]) {
+                if (str_contains($request->url(), 'editMessageText')) {
+                    $lastEdit = $request;
+                }
+            }
+            $this->assertNotNull($lastEdit, 'Expected an editMessageText request.');
+
+            $markup = $lastEdit['reply_markup'] ?? [];
+            if (is_string($markup)) {
+                $markup = json_decode($markup, true) ?? [];
+            }
+
+            $buttons = [];
+            foreach ($markup['inline_keyboard'] ?? [] as $row) {
+                foreach ($row as $btn) {
+                    $cb = (string) ($btn['callback_data'] ?? '');
+                    $this->assertLessThanOrEqual(
+                        64,
+                        strlen($cb),
+                        "Telegram callback_data exceeds 64 bytes ({$cb}, len=" . strlen($cb) . ")"
+                    );
+                    $buttons[] = $btn;
+                }
+            }
+
+            return [$lastEdit, $buttons];
+        };
+
+        // 1. Open member card -> grab actual Edit Permissions button
+        $this->postUpdate([
+            'update_id' => 9001,
+            'callback_query' => [
+                'id' => 'cq_member_card',
+                'message' => ['chat' => ['id' => $ownerChatId], 'message_id' => 70],
+                'data' => "team:view:{$targetUserId}",
+            ],
+        ])->assertStatus(200);
+        [, $memberButtons] = $assertAllCallbackDataWithinLimit();
+        $editBtn = collect($memberButtons)->first(fn ($b) => str_contains($b['text'], 'Edit Permissions'));
+        $this->assertNotNull($editBtn);
+
+        // 2. Tap Edit Permissions -> Step 1 (Role Presets)
+        $this->postUpdate([
+            'update_id' => 9002,
+            'callback_query' => [
+                'id' => 'cq_step1',
+                'message' => ['chat' => ['id' => $ownerChatId], 'message_id' => 70],
+                'data' => $editBtn['callback_data'],
+            ],
+        ])->assertStatus(200);
+        [, $step1Buttons] = $assertAllCallbackDataWithinLimit();
+
+        // Select Warehouse Keeper using the emitted button
+        $whBtn = collect($step1Buttons)->first(fn ($b) => str_contains($b['text'], 'Warehouse Keeper'));
+        $this->assertNotNull($whBtn);
+        $this->postUpdate([
+            'update_id' => 9003,
+            'callback_query' => [
+                'id' => 'cq_pick_wh',
+                'message' => ['chat' => ['id' => $ownerChatId], 'message_id' => 70],
+                'data' => $whBtn['callback_data'],
+            ],
+        ])->assertStatus(200);
+        [, $step1AfterButtons] = $assertAllCallbackDataWithinLimit();
+
+        // 3. Go to Step 2 (Feature Toggles) and inspect every page
+        $featBtn = collect($step1AfterButtons)->first(fn ($b) => str_contains($b['text'], 'Feature Toggles'));
+        $this->assertNotNull($featBtn);
+        $this->postUpdate([
+            'update_id' => 9004,
+            'callback_query' => [
+                'id' => 'cq_step2_p1',
+                'message' => ['chat' => ['id' => $ownerChatId], 'message_id' => 70],
+                'data' => $featBtn['callback_data'],
+            ],
+        ])->assertStatus(200);
+        [, $page1Buttons] = $assertAllCallbackDataWithinLimit();
+
+        // Toggle 'Can see cost prices' on page 1
+        $costBtn = collect($page1Buttons)->first(fn ($b) => str_contains($b['text'], 'Can see cost prices'));
+        $this->assertNotNull($costBtn);
+        $this->postUpdate([
+            'update_id' => 9005,
+            'callback_query' => [
+                'id' => 'cq_tog_cost',
+                'message' => ['chat' => ['id' => $ownerChatId], 'message_id' => 70],
+                'data' => $costBtn['callback_data'],
+            ],
+        ])->assertStatus(200);
+        [, $pageButtons] = $assertAllCallbackDataWithinLimit();
+
+        // Walk all remaining feature pages to verify every emitted button <= 64 bytes
+        $updateId = 9006;
+        while ($nextBtn = collect($pageButtons)->first(fn ($b) => str_contains($b['text'], 'Next'))) {
+            $this->postUpdate([
+                'update_id' => $updateId++,
+                'callback_query' => [
+                    'id' => "cq_page_{$updateId}",
+                    'message' => ['chat' => ['id' => $ownerChatId], 'message_id' => 70],
+                    'data' => $nextBtn['callback_data'],
+                ],
+            ])->assertStatus(200);
+            [, $pageButtons] = $assertAllCallbackDataWithinLimit();
+        }
+
+        // Verify cash_flow.view is present on the last page and toggle it
+        $cfBtn = collect($pageButtons)->first(fn ($b) => str_contains($b['text'], 'Can view cash flow'));
+        $this->assertNotNull($cfBtn);
+        $this->postUpdate([
+            'update_id' => $updateId++,
+            'callback_query' => [
+                'id' => 'cq_tog_cf',
+                'message' => ['chat' => ['id' => $ownerChatId], 'message_id' => 70],
+                'data' => $cfBtn['callback_data'],
+            ],
+        ])->assertStatus(200);
+        [, $pageButtons] = $assertAllCallbackDataWithinLimit();
+
+        // 4. Go to Step 3 (Location Access) and toggle Warehouse off
+        $locStepBtn = collect($pageButtons)->first(fn ($b) => str_contains($b['text'], 'Location Access'));
+        $this->assertNotNull($locStepBtn);
+        $this->postUpdate([
+            'update_id' => $updateId++,
+            'callback_query' => [
+                'id' => 'cq_step3_locs',
+                'message' => ['chat' => ['id' => $ownerChatId], 'message_id' => 70],
+                'data' => $locStepBtn['callback_data'],
+            ],
+        ])->assertStatus(200);
+        [, $locButtons] = $assertAllCallbackDataWithinLimit();
+
+        $whLocBtn = collect($locButtons)->first(fn ($b) => str_contains($b['text'], $this->warehouseLoc->name));
+        $this->assertNotNull($whLocBtn);
+        $this->postUpdate([
+            'update_id' => $updateId++,
+            'callback_query' => [
+                'id' => 'cq_tog_loc',
+                'message' => ['chat' => ['id' => $ownerChatId], 'message_id' => 70],
+                'data' => $whLocBtn['callback_data'],
+            ],
+        ])->assertStatus(200);
+        [, $locButtonsAfter] = $assertAllCallbackDataWithinLimit();
+
+        // 5. Go to Summary & Save -> Save & Notify
+        $sumBtn = collect($locButtonsAfter)->first(fn ($b) => str_contains($b['text'], 'Summary & Save'));
+        $this->assertNotNull($sumBtn);
+        $this->postUpdate([
+            'update_id' => $updateId++,
+            'callback_query' => [
+                'id' => 'cq_summary',
+                'message' => ['chat' => ['id' => $ownerChatId], 'message_id' => 70],
+                'data' => $sumBtn['callback_data'],
+            ],
+        ])->assertStatus(200);
+        [, $sumButtons] = $assertAllCallbackDataWithinLimit();
+
+        $saveBtn = collect($sumButtons)->first(fn ($b) => str_contains($b['text'], 'Save & Notify'));
+        $this->assertNotNull($saveBtn);
+        $this->postUpdate([
+            'update_id' => $updateId++,
+            'callback_query' => [
+                'id' => 'cq_save',
+                'message' => ['chat' => ['id' => $ownerChatId], 'message_id' => 70],
+                'data' => $saveBtn['callback_data'],
+            ],
+        ])->assertStatus(200);
+
+        // Verify persisted role, overrides, locations, and perm_version bump
+        $this->salesperson->refresh();
+        $this->assertSame('warehouse_keeper', $this->salesperson->role);
+        $this->assertGreaterThan($initialVersion, (int) $this->salesperson->perm_version);
+
+        $permService = app(\App\Services\PermissionService::class);
+        $this->assertTrue($permService->can($this->salesperson, 'cost.view'));
+        $this->assertTrue($permService->can($this->salesperson, 'cash_flow.view'));
+        $this->assertSame([$this->storeLoc->id], $permService->getLocationIds($this->salesperson));
+
+        // 6. Re-open editor, switch back to Salesperson preset, and save directly from Step 1 -> stale overrides cleared!
+        $this->postUpdate([
+            'update_id' => $updateId++,
+            'callback_query' => [
+                'id' => 'cq_reopen',
+                'message' => ['chat' => ['id' => $ownerChatId], 'message_id' => 70],
+                'data' => "team:ped_start:{$targetUserId}",
+            ],
+        ])->assertStatus(200);
+        $this->postUpdate([
+            'update_id' => $updateId++,
+            'callback_query' => [
+                'id' => 'cq_reset_sales',
+                'message' => ['chat' => ['id' => $ownerChatId], 'message_id' => 70],
+                'data' => 'team:ped_r:salesperson',
+            ],
+        ])->assertStatus(200);
+        $this->postUpdate([
+            'update_id' => $updateId++,
+            'callback_query' => [
+                'id' => 'cq_save_sales',
+                'message' => ['chat' => ['id' => $ownerChatId], 'message_id' => 70],
+                'data' => 'team:ped_sv:0',
+            ],
+        ])->assertStatus(200);
+
+        $this->salesperson->refresh();
+        $this->assertSame('salesperson', $this->salesperson->role);
+        $this->assertFalse($permService->can($this->salesperson, 'cost.view'));
+        $this->assertFalse($permService->can($this->salesperson, 'cash_flow.view'));
+
+        // 7. Verify Oromo ('om') locale does not crash on role presets
+        $this->owner->language = 'om';
+        $this->owner->save();
+
+        $this->postUpdate([
+            'update_id' => $updateId++,
+            'callback_query' => [
+                'id' => 'cq_om_start',
+                'message' => ['chat' => ['id' => $ownerChatId], 'message_id' => 70],
+                'data' => "team:ped_start:{$targetUserId}",
+            ],
+        ])->assertStatus(200);
+        $assertAllCallbackDataWithinLimit();
+    }
 }

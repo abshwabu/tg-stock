@@ -45,6 +45,8 @@ class TeamHandler
         'payment.collect' => ['en' => 'Can receive dube payments', 'am' => 'የዱቤ ክፍያ መቀበል'],
         'customers.manage' => ['en' => 'Can add customers', 'am' => 'ደንበኞችን መጨመር'],
         'dube.view' => ['en' => 'Can see who owes money', 'am' => 'ዕዳ ያለባቸውን ማየት'],
+        'cash_flow.view' => ['en' => 'Can view cash flow', 'am' => 'የገንዘብ ፍሰት ማየት'],
+        'cash_flow.create' => ['en' => 'Can record cash flow', 'am' => 'የገንዘብ ፍሰት መመዝገብ'],
     ];
 
     public function __construct(
@@ -255,17 +257,27 @@ class TeamHandler
     /**
      * View a single member card with management actions and Permission Editor.
      */
-    public function viewStaffMember(string $callbackId, int|string $chatId, int $messageId, string $staffUserId, ?User $user): void
-    {
+    public function viewStaffMember(
+        string $callbackId,
+        int|string $chatId,
+        int $messageId,
+        string $staffUserId,
+        ?User $user,
+        bool $answerCallback = true
+    ): void {
         $locale = $user?->language ?? 'am';
         app()->setLocale($locale);
 
         if ($user === null || !$this->permissionService->can($user, 'team.manage')) {
-            $this->telegram->answerCallbackQuery($callbackId, __('permission_denied'), showAlert: true);
+            if ($answerCallback) {
+                $this->telegram->answerCallbackQuery($callbackId, __('permission_denied'), showAlert: true);
+            }
             return;
         }
 
-        $this->telegram->answerCallbackQuery($callbackId);
+        if ($answerCallback) {
+            $this->telegram->answerCallbackQuery($callbackId);
+        }
 
         $staff = User::withoutGlobalScope(ShopScope::class)
             ->where('shop_id', $user->shop_id)
@@ -324,6 +336,56 @@ class TeamHandler
     }
 
     /**
+     * Load the active permission editor session for this actor.
+     * Supports both compact actor-scoped callbacks ($targetId === null) and legacy pair-scoped callbacks.
+     */
+    protected function loadEditorSession(User $actor, ?string $targetId = null): ?array
+    {
+        if ($targetId !== null && $targetId !== '' && $targetId !== '0') {
+            $session = Cache::get("ped_session:{$actor->id}:{$targetId}");
+            if (is_array($session)) {
+                return $session;
+            }
+        }
+
+        $active = Cache::get("ped_active:{$actor->id}");
+        if (!is_array($active)) {
+            return null;
+        }
+
+        if ($targetId !== null && $targetId !== '' && $targetId !== '0'
+            && ($active['target_user_id'] ?? null) !== $targetId) {
+            return null;
+        }
+
+        return $active;
+    }
+
+    /**
+     * Persist the permission editor session under both actor-scoped and legacy target-scoped keys.
+     */
+    protected function storeEditorSession(User $actor, array $session): void
+    {
+        $ttl = now()->addHours(1);
+        Cache::put("ped_active:{$actor->id}", $session, $ttl);
+        if (!empty($session['target_user_id'])) {
+            Cache::put("ped_session:{$actor->id}:{$session['target_user_id']}", $session, $ttl);
+        }
+    }
+
+    /**
+     * Clear the permission editor session from cache.
+     */
+    protected function clearEditorSession(User $actor, string $targetId): void
+    {
+        Cache::forget("ped_session:{$actor->id}:{$targetId}");
+        $active = Cache::get("ped_active:{$actor->id}");
+        if (is_array($active) && ($active['target_user_id'] ?? null) === $targetId) {
+            Cache::forget("ped_active:{$actor->id}");
+        }
+    }
+
+    /**
      * Start Permission Editor: Step 1 (Role Presets).
      */
     public function startPermissionEditor(string $callbackId, int|string $chatId, int $messageId, string $targetUserId, ?User $user): void
@@ -351,17 +413,54 @@ class TeamHandler
         // Initialize editor session
         $overrides = UserPermission::where('user_id', $target->id)->pluck('effect', 'permission')->all();
         $allowedLocs = $this->permissionService->getLocationIds($target);
+        $locationOrder = Location::withoutGlobalScope(ShopScope::class)
+            ->where('shop_id', $user->shop_id)
+            ->where('is_active', true)
+            ->whereNull('deleted_at_ms')
+            ->orderBy('is_default', 'desc')
+            ->orderBy('name', 'asc')
+            ->pluck('id')
+            ->map(fn ($id) => (string) $id)
+            ->all();
 
         $sessionData = [
             'target_user_id' => $target->id,
             'role' => $target->role,
             'overrides' => $overrides,
             'location_ids' => $allowedLocs,
+            'location_order' => $locationOrder,
         ];
 
-        Cache::put("ped_session:{$user->id}:{$target->id}", $sessionData, now()->addHours(1));
+        $this->storeEditorSession($user, $sessionData);
 
         $this->renderRolePresets($chatId, $messageId, $sessionData, $user, $locale);
+    }
+
+    /**
+     * Return to Step 1 (Role Presets) without discarding unsaved session edits.
+     */
+    public function viewRolePresets(string $callbackId, int|string $chatId, int $messageId, ?string $targetId, ?User $user): void
+    {
+        $locale = $user?->language ?? 'am';
+        app()->setLocale($locale);
+
+        if ($user === null || !$this->permissionService->can($user, 'team.manage')) {
+            $this->telegram->answerCallbackQuery($callbackId, __('permission_denied'), showAlert: true);
+            return;
+        }
+
+        $session = $this->loadEditorSession($user, $targetId);
+        if (!$session) {
+            if ($targetId !== null && $targetId !== '' && $targetId !== '0') {
+                $this->startPermissionEditor($callbackId, $chatId, $messageId, $targetId, $user);
+                return;
+            }
+            $this->telegram->answerCallbackQuery($callbackId, 'Session expired. Please open the member card again.', showAlert: true);
+            return;
+        }
+
+        $this->telegram->answerCallbackQuery($callbackId);
+        $this->renderRolePresets($chatId, $messageId, $session, $user, $locale);
     }
 
     /**
@@ -383,14 +482,18 @@ class TeamHandler
         foreach ($roles as $roleKey => $roleInfo) {
             $isSelected = $curRole === $roleKey;
             $mark = $isSelected ? ' ✓' : '';
-            $label = "{$roleInfo['icon']} {$roleInfo[$locale]}{$mark}";
+            $roleTitle = $roleInfo[$locale] ?? $roleInfo['en'];
+            $label = "{$roleInfo['icon']} {$roleTitle}{$mark}";
             $buttons[] = [
-                ['text' => $label, 'callback_data' => "team:ped_role:{$targetId}:{$roleKey}"],
+                ['text' => $label, 'callback_data' => "team:ped_r:{$roleKey}"],
             ];
         }
 
         $buttons[] = [
-            ['text' => '➡️ ' . ($locale === 'en' ? 'Feature Toggles' : 'የተግባራት ፈቃዶች') . ' ➡️', 'callback_data' => "team:ped_togs:{$targetId}:1"],
+            ['text' => '➡️ ' . ($locale === 'en' ? 'Feature Toggles' : 'የተግባራት ፈቃዶች') . ' ➡️', 'callback_data' => 'team:ped_p:1'],
+        ];
+        $buttons[] = [
+            ['text' => '📋 ' . ($locale === 'en' ? 'Summary & Save' : 'ማጠቃለያ እና አስቀምጥ'), 'callback_data' => 'team:ped_s:0'],
         ];
         $buttons[] = [
             ['text' => '◀️ ' . ($locale === 'en' ? 'Back' : 'ተመለስ'), 'callback_data' => "team:view:{$targetId}"],
@@ -411,7 +514,7 @@ class TeamHandler
     /**
      * Handle selecting a preset role.
      */
-    public function selectPresetRole(string $callbackId, int|string $chatId, int $messageId, string $targetId, string $role, ?User $user): void
+    public function selectPresetRole(string $callbackId, int|string $chatId, int $messageId, ?string $targetId, string $role, ?User $user): void
     {
         $locale = $user?->language ?? 'am';
         app()->setLocale($locale);
@@ -421,14 +524,19 @@ class TeamHandler
             return;
         }
 
-        $cacheKey = "ped_session:{$user->id}:{$targetId}";
-        $session = Cache::get($cacheKey);
-        if (!$session) {
-            $this->telegram->answerCallbackQuery($callbackId, 'Session expired.');
+        if (!in_array($role, ['owner', 'salesperson', 'warehouse_keeper', 'custom'], true)) {
+            $this->telegram->answerCallbackQuery($callbackId, 'Invalid role.', showAlert: true);
             return;
         }
 
-        $this->telegram->answerCallbackQuery($callbackId);
+        $session = $this->loadEditorSession($user, $targetId);
+        if (!$session) {
+            $this->telegram->answerCallbackQuery($callbackId, 'Session expired. Please open the member card again.', showAlert: true);
+            return;
+        }
+
+        $wasSameRole = ($session['role'] ?? '') === $role;
+        $hadOverrides = !empty($session['overrides']);
 
         $session['role'] = $role;
         // Reset overrides to clean slate for presets
@@ -436,33 +544,59 @@ class TeamHandler
             $session['overrides'] = [];
         }
 
-        Cache::put($cacheKey, $session, now()->addHours(1));
+        $this->storeEditorSession($user, $session);
 
-        $this->renderRolePresets($chatId, $messageId, $session, $user, $locale);
+        $roleLabel = ucfirst(str_replace('_', ' ', $role));
+        $this->telegram->answerCallbackQuery(
+            $callbackId,
+            $locale === 'en' ? "Role set to {$roleLabel}" : "ሚና ወደ {$roleLabel} ተቀይሯል"
+        );
+
+        // Avoid Telegram "message is not modified" if tapping the already-selected role with no override reset
+        if (!$wasSameRole || ($hadOverrides && empty($session['overrides']))) {
+            $this->renderRolePresets($chatId, $messageId, $session, $user, $locale);
+        }
     }
 
     /**
      * Step 2: Render paginated list of feature toggles.
      */
-    public function viewFeatureToggles(string $callbackId, int|string $chatId, int $messageId, string $targetId, int $page, ?User $user): void
-    {
+    public function viewFeatureToggles(
+        string $callbackId,
+        int|string $chatId,
+        int $messageId,
+        ?string $targetId,
+        int $page,
+        ?User $user,
+        bool $answerCallback = true
+    ): void {
         $locale = $user?->language ?? 'am';
         app()->setLocale($locale);
 
         if ($user === null || !$this->permissionService->can($user, 'team.manage')) {
-            $this->telegram->answerCallbackQuery($callbackId, __('permission_denied'), showAlert: true);
+            if ($answerCallback) {
+                $this->telegram->answerCallbackQuery($callbackId, __('permission_denied'), showAlert: true);
+            }
             return;
         }
 
-        $this->telegram->answerCallbackQuery($callbackId);
-
-        $cacheKey = "ped_session:{$user->id}:{$targetId}";
-        $session = Cache::get($cacheKey);
+        $session = $this->loadEditorSession($user, $targetId);
         if (!$session) {
-            $this->startPermissionEditor($callbackId, $chatId, $messageId, $targetId, $user);
+            if ($targetId !== null && $targetId !== '' && $targetId !== '0') {
+                $this->startPermissionEditor($callbackId, $chatId, $messageId, $targetId, $user);
+                return;
+            }
+            if ($answerCallback) {
+                $this->telegram->answerCallbackQuery($callbackId, 'Session expired. Please open the member card again.', showAlert: true);
+            }
             return;
         }
 
+        if ($answerCallback) {
+            $this->telegram->answerCallbackQuery($callbackId);
+        }
+
+        $resolvedTargetId = (string) $session['target_user_id'];
         $features = self::FEATURES;
         $keys = array_keys($features);
         $totalItems = count($keys);
@@ -479,10 +613,10 @@ class TeamHandler
         foreach ($currentKeys as $permKey) {
             $allowed = $this->isFeatureAllowedInSession($role, $permKey, $overrides);
             $icon = $allowed ? '✅' : '⛔';
-            $label = "{$icon} " . ($features[$permKey][$locale] ?? $permKey);
+            $label = "{$icon} " . ($features[$permKey][$locale] ?? $features[$permKey]['en'] ?? $permKey);
 
             $buttons[] = [
-                ['text' => $label, 'callback_data' => "team:ped_tog:{$targetId}:{$permKey}:{$page}"],
+                ['text' => $label, 'callback_data' => "team:ped_t:{$permKey}:{$page}"],
             ];
         }
 
@@ -490,24 +624,25 @@ class TeamHandler
         $navRow = [];
         if ($page > 1) {
             $prev = $page - 1;
-            $navRow[] = ['text' => '◀️ ' . ($locale === 'en' ? 'Prev' : 'ወደኋላ'), 'callback_data' => "team:ped_togs:{$targetId}:{$prev}"];
+            $navRow[] = ['text' => '◀️ ' . ($locale === 'en' ? 'Prev' : 'ወደኋላ'), 'callback_data' => "team:ped_p:{$prev}"];
         }
         $navRow[] = ['text' => "{$page} / {$totalPages}", 'callback_data' => 'noop:none:0'];
         if ($page < $totalPages) {
             $next = $page + 1;
-            $navRow[] = ['text' => ($locale === 'en' ? 'Next' : 'ወደፊት') . ' ▶️', 'callback_data' => "team:ped_togs:{$targetId}:{$next}"];
+            $navRow[] = ['text' => ($locale === 'en' ? 'Next' : 'ወደፊት') . ' ▶️', 'callback_data' => "team:ped_p:{$next}"];
         }
         $buttons[] = $navRow;
 
-        // Next step & Preset back
+        // Next step, quick summary & preset back
         $buttons[] = [
-            ['text' => '📍 ' . ($locale === 'en' ? 'Location Access' : 'የቦታ ፈቃዶች') . ' ➡️', 'callback_data' => "team:ped_locs:{$targetId}:0"],
+            ['text' => '📍 ' . ($locale === 'en' ? 'Location Access' : 'የቦታ ፈቃዶች') . ' ➡️', 'callback_data' => 'team:ped_l:0'],
         ];
         $buttons[] = [
-            ['text' => '👑 ' . ($locale === 'en' ? 'Role Presets' : 'የሚና ምርጫ'), 'callback_data' => "team:ped_start:{$targetId}"],
+            ['text' => '📋 ' . ($locale === 'en' ? 'Summary & Save' : 'ማጠቃለያ እና አስቀምጥ'), 'callback_data' => 'team:ped_s:0'],
+            ['text' => '👑 ' . ($locale === 'en' ? 'Roles' : 'ሚናዎች'), 'callback_data' => 'team:ped_b:0'],
         ];
 
-        $target = User::withoutGlobalScope(ShopScope::class)->find($targetId);
+        $target = User::withoutGlobalScope(ShopScope::class)->find($resolvedTargetId);
         $name = $target?->name ?? 'Member';
 
         $text = $locale === 'en'
@@ -522,7 +657,7 @@ class TeamHandler
     /**
      * Handle flipping a feature toggle.
      */
-    public function toggleFeature(string $callbackId, int|string $chatId, int $messageId, string $targetId, string $permKey, int $page, ?User $user): void
+    public function toggleFeature(string $callbackId, int|string $chatId, int $messageId, ?string $targetId, string $permKey, int $page, ?User $user): void
     {
         $locale = $user?->language ?? 'am';
         app()->setLocale($locale);
@@ -532,52 +667,83 @@ class TeamHandler
             return;
         }
 
-        $cacheKey = "ped_session:{$user->id}:{$targetId}";
-        $session = Cache::get($cacheKey);
+        if (!array_key_exists($permKey, self::FEATURES)) {
+            $this->telegram->answerCallbackQuery($callbackId, 'Unknown permission.', showAlert: true);
+            return;
+        }
+
+        $session = $this->loadEditorSession($user, $targetId);
         if (!$session) {
-            $this->telegram->answerCallbackQuery($callbackId, 'Session expired.');
+            $this->telegram->answerCallbackQuery($callbackId, 'Session expired. Please open the member card again.', showAlert: true);
             return;
         }
 
         $role = $session['role'];
+        if ($role === 'owner') {
+            $this->telegram->answerCallbackQuery(
+                $callbackId,
+                $locale === 'en'
+                    ? 'Owners always have all permissions. Select another role to customize.'
+                    : 'ባለቤት ሁልጊዜ ሁሉንም ፈቃዶች አለው። ለማበጀት ሌላ ሚና ይምረጡ።',
+                showAlert: true
+            );
+            return;
+        }
+
         $overrides = $session['overrides'] ?? [];
 
         $currentlyAllowed = $this->isFeatureAllowedInSession($role, $permKey, $overrides);
         $newEffect = $currentlyAllowed ? 'deny' : 'allow';
 
         $session['overrides'][$permKey] = $newEffect;
-        Cache::put($cacheKey, $session, now()->addHours(1));
+        $this->storeEditorSession($user, $session);
 
         $this->telegram->answerCallbackQuery(
             $callbackId,
             $newEffect === 'allow' ? 'Allowed ✅' : 'Denied ⛔'
         );
 
-        $this->viewFeatureToggles($callbackId, $chatId, $messageId, $targetId, $page, $user);
+        $this->viewFeatureToggles($callbackId, $chatId, $messageId, (string) $session['target_user_id'], $page, $user, answerCallback: false);
     }
 
     /**
      * Step 3: Location Access toggles.
      */
-    public function viewLocationAccess(string $callbackId, int|string $chatId, int $messageId, string $targetId, ?User $user): void
-    {
+    public function viewLocationAccess(
+        string $callbackId,
+        int|string $chatId,
+        int $messageId,
+        ?string $targetId,
+        ?User $user,
+        bool $answerCallback = true
+    ): void {
         $locale = $user?->language ?? 'am';
         app()->setLocale($locale);
 
         if ($user === null || !$this->permissionService->can($user, 'team.manage')) {
-            $this->telegram->answerCallbackQuery($callbackId, __('permission_denied'), showAlert: true);
+            if ($answerCallback) {
+                $this->telegram->answerCallbackQuery($callbackId, __('permission_denied'), showAlert: true);
+            }
             return;
         }
 
-        $this->telegram->answerCallbackQuery($callbackId);
-
-        $cacheKey = "ped_session:{$user->id}:{$targetId}";
-        $session = Cache::get($cacheKey);
+        $session = $this->loadEditorSession($user, $targetId);
         if (!$session) {
-            $this->startPermissionEditor($callbackId, $chatId, $messageId, $targetId, $user);
+            if ($targetId !== null && $targetId !== '' && $targetId !== '0') {
+                $this->startPermissionEditor($callbackId, $chatId, $messageId, $targetId, $user);
+                return;
+            }
+            if ($answerCallback) {
+                $this->telegram->answerCallbackQuery($callbackId, 'Session expired. Please open the member card again.', showAlert: true);
+            }
             return;
         }
 
+        if ($answerCallback) {
+            $this->telegram->answerCallbackQuery($callbackId);
+        }
+
+        $resolvedTargetId = (string) $session['target_user_id'];
         $locations = Location::withoutGlobalScope(ShopScope::class)
             ->where('shop_id', $user->shop_id)
             ->where('is_active', true)
@@ -586,10 +752,14 @@ class TeamHandler
             ->orderBy('name', 'asc')
             ->get();
 
+        // Keep location index mapping in sync for compact callbacks
+        $session['location_order'] = $locations->pluck('id')->map(fn ($id) => (string) $id)->all();
+        $this->storeEditorSession($user, $session);
+
         $allowedLocIds = $session['location_ids'] ?? [];
 
         $buttons = [];
-        foreach ($locations as $loc) {
+        foreach ($locations as $idx => $loc) {
             // If allowedLocIds is empty, user currently has access to all locations
             $isAllowed = empty($allowedLocIds) || in_array((string) $loc->id, $allowedLocIds, true);
             $icon = $isAllowed ? '✅' : '⛔';
@@ -597,18 +767,18 @@ class TeamHandler
             $label = "{$icon} {$kindIcon} {$loc->name}";
 
             $buttons[] = [
-                ['text' => $label, 'callback_data' => "team:ped_tloc:{$targetId}:{$loc->id}"],
+                ['text' => $label, 'callback_data' => "team:ped_tl:{$idx}"],
             ];
         }
 
         $buttons[] = [
-            ['text' => '📋 ' . ($locale === 'en' ? 'Summary & Save' : 'ማጠቃለያ እና አስቀምጥ') . ' ➡️', 'callback_data' => "team:ped_sum:{$targetId}:0"],
+            ['text' => '📋 ' . ($locale === 'en' ? 'Summary & Save' : 'ማጠቃለያ እና አስቀምጥ') . ' ➡️', 'callback_data' => 'team:ped_s:0'],
         ];
         $buttons[] = [
-            ['text' => '◀️ ' . ($locale === 'en' ? 'Back to Features' : 'ወደ ፈቃዶች ተመለስ'), 'callback_data' => "team:ped_togs:{$targetId}:1"],
+            ['text' => '◀️ ' . ($locale === 'en' ? 'Back to Features' : 'ወደ ፈቃዶች ተመለስ'), 'callback_data' => 'team:ped_p:1'],
         ];
 
-        $target = User::withoutGlobalScope(ShopScope::class)->find($targetId);
+        $target = User::withoutGlobalScope(ShopScope::class)->find($resolvedTargetId);
         $name = $target?->name ?? 'Member';
 
         $text = $locale === 'en'
@@ -622,8 +792,9 @@ class TeamHandler
 
     /**
      * Handle flipping a location toggle.
+     * Supports both compact index ($locRef = '0', '1', ...) and legacy UUID.
      */
-    public function toggleLocationAccess(string $callbackId, int|string $chatId, int $messageId, string $targetId, string $locId, ?User $user): void
+    public function toggleLocationAccess(string $callbackId, int|string $chatId, int $messageId, ?string $targetId, string $locRef, ?User $user): void
     {
         $locale = $user?->language ?? 'am';
         app()->setLocale($locale);
@@ -633,10 +804,9 @@ class TeamHandler
             return;
         }
 
-        $cacheKey = "ped_session:{$user->id}:{$targetId}";
-        $session = Cache::get($cacheKey);
+        $session = $this->loadEditorSession($user, $targetId);
         if (!$session) {
-            $this->telegram->answerCallbackQuery($callbackId, 'Session expired.');
+            $this->telegram->answerCallbackQuery($callbackId, 'Session expired. Please open the member card again.', showAlert: true);
             return;
         }
 
@@ -644,9 +814,23 @@ class TeamHandler
             ->where('shop_id', $user->shop_id)
             ->where('is_active', true)
             ->whereNull('deleted_at_ms')
+            ->orderBy('is_default', 'desc')
+            ->orderBy('name', 'asc')
             ->pluck('id')
-            ->map(fn($id) => (string) $id)
+            ->map(fn ($id) => (string) $id)
             ->all();
+
+        $locId = $locRef;
+        if (ctype_digit($locRef)) {
+            $order = $session['location_order'] ?? $allLocations;
+            $idx = (int) $locRef;
+            $locId = $order[$idx] ?? '';
+        }
+
+        if ($locId === '' || !in_array($locId, $allLocations, true)) {
+            $this->telegram->answerCallbackQuery($callbackId, 'Location not found.', showAlert: true);
+            return;
+        }
 
         $allowedLocIds = $session['location_ids'] ?? [];
 
@@ -656,22 +840,32 @@ class TeamHandler
         }
 
         if (in_array($locId, $allowedLocIds, true)) {
-            $allowedLocIds = array_values(array_filter($allowedLocIds, fn($id) => $id !== $locId));
+            if (count($allowedLocIds) <= 1) {
+                $this->telegram->answerCallbackQuery(
+                    $callbackId,
+                    $locale === 'en'
+                        ? 'At least one location must remain allowed.'
+                        : 'ቢያንስ አንድ ቦታ መፈቀድ አለበት።',
+                    showAlert: true
+                );
+                return;
+            }
+            $allowedLocIds = array_values(array_filter($allowedLocIds, fn ($id) => $id !== $locId));
         } else {
             $allowedLocIds[] = $locId;
         }
 
         $session['location_ids'] = $allowedLocIds;
-        Cache::put($cacheKey, $session, now()->addHours(1));
+        $this->storeEditorSession($user, $session);
 
         $this->telegram->answerCallbackQuery($callbackId);
-        $this->viewLocationAccess($callbackId, $chatId, $messageId, $targetId, $user);
+        $this->viewLocationAccess($callbackId, $chatId, $messageId, (string) $session['target_user_id'], $user, answerCallback: false);
     }
 
     /**
      * Step 4: Summary and Save.
      */
-    public function viewPermissionSummary(string $callbackId, int|string $chatId, int $messageId, string $targetId, ?User $user): void
+    public function viewPermissionSummary(string $callbackId, int|string $chatId, int $messageId, ?string $targetId, ?User $user): void
     {
         $locale = $user?->language ?? 'am';
         app()->setLocale($locale);
@@ -681,16 +875,20 @@ class TeamHandler
             return;
         }
 
-        $this->telegram->answerCallbackQuery($callbackId);
-
-        $cacheKey = "ped_session:{$user->id}:{$targetId}";
-        $session = Cache::get($cacheKey);
+        $session = $this->loadEditorSession($user, $targetId);
         if (!$session) {
-            $this->startPermissionEditor($callbackId, $chatId, $messageId, $targetId, $user);
+            if ($targetId !== null && $targetId !== '' && $targetId !== '0') {
+                $this->startPermissionEditor($callbackId, $chatId, $messageId, $targetId, $user);
+                return;
+            }
+            $this->telegram->answerCallbackQuery($callbackId, 'Session expired. Please open the member card again.', showAlert: true);
             return;
         }
 
-        $target = User::withoutGlobalScope(ShopScope::class)->find($targetId);
+        $this->telegram->answerCallbackQuery($callbackId);
+
+        $resolvedTargetId = (string) $session['target_user_id'];
+        $target = User::withoutGlobalScope(ShopScope::class)->find($resolvedTargetId);
         $name = $target?->name ?? 'Member';
         $role = ucfirst(str_replace('_', ' ', $session['role']));
 
@@ -698,13 +896,13 @@ class TeamHandler
         $enabled = [];
         foreach (self::FEATURES as $permKey => $labels) {
             if ($this->isFeatureAllowedInSession($session['role'], $permKey, $session['overrides'] ?? [])) {
-                $enabled[] = $labels[$locale] ?? $permKey;
+                $enabled[] = $labels[$locale] ?? $labels['en'] ?? $permKey;
             }
         }
 
         $enabledStr = empty($enabled)
             ? '— ' . ($locale === 'en' ? 'None' : 'ምንም የለም')
-            : implode(', ', array_slice($enabled, 0, 8)) . (count($enabled) > 8 ? " + " . (count($enabled) - 8) . " more" : "");
+            : implode(', ', array_slice($enabled, 0, 8)) . (count($enabled) > 8 ? ' + ' . (count($enabled) - 8) . ' more' : '');
 
         // Compute locations
         $allowedLocIds = $session['location_ids'] ?? [];
@@ -736,11 +934,11 @@ class TeamHandler
 
         $buttons = [
             [
-                ['text' => '💾 ' . ($locale === 'en' ? 'Save & Notify Member' : 'አስቀምጥና አሳውቅ'), 'callback_data' => "team:ped_save:{$targetId}:0"],
+                ['text' => '💾 ' . ($locale === 'en' ? 'Save & Notify Member' : 'አስቀምጥና አሳውቅ'), 'callback_data' => 'team:ped_sv:0'],
             ],
             [
-                ['text' => '✏️ ' . ($locale === 'en' ? 'Edit Again' : 'እንደገና አርትዕ'), 'callback_data' => "team:ped_start:{$targetId}"],
-                ['text' => '❌ ' . ($locale === 'en' ? 'Cancel' : 'ሰርዝ'), 'callback_data' => "team:view:{$targetId}"],
+                ['text' => '✏️ ' . ($locale === 'en' ? 'Edit Again' : 'እንደገና አርትዕ'), 'callback_data' => 'team:ped_b:0'],
+                ['text' => '❌ ' . ($locale === 'en' ? 'Cancel' : 'ሰርዝ'), 'callback_data' => "team:view:{$resolvedTargetId}"],
             ],
         ];
 
@@ -752,7 +950,7 @@ class TeamHandler
     /**
      * Step 5: Save permissions and notify the member.
      */
-    public function savePermissions(string $callbackId, int|string $chatId, int $messageId, string $targetId, ?User $user): void
+    public function savePermissions(string $callbackId, int|string $chatId, int $messageId, ?string $targetId, ?User $user): void
     {
         $locale = $user?->language ?? 'am';
         app()->setLocale($locale);
@@ -762,16 +960,16 @@ class TeamHandler
             return;
         }
 
-        $cacheKey = "ped_session:{$user->id}:{$targetId}";
-        $session = Cache::get($cacheKey);
+        $session = $this->loadEditorSession($user, $targetId);
         if (!$session) {
             $this->telegram->answerCallbackQuery($callbackId, 'Session expired or already saved.', showAlert: true);
             return;
         }
 
+        $resolvedTargetId = (string) $session['target_user_id'];
         $target = User::withoutGlobalScope(ShopScope::class)
             ->where('shop_id', $user->shop_id)
-            ->where('id', $targetId)
+            ->where('id', $resolvedTargetId)
             ->first();
 
         if ($target === null) {
@@ -783,11 +981,20 @@ class TeamHandler
         $overrides = $session['overrides'] ?? [];
         $locationIds = $session['location_ids'] ?? [];
 
+        // Clear any previously saved overrides that were removed (e.g. after switching to a clean preset)
+        $existingOverridePerms = UserPermission::where('user_id', $target->id)->pluck('permission')->all();
+        $overridesToApply = $overrides;
+        foreach ($existingOverridePerms as $existingPerm) {
+            if (!array_key_exists($existingPerm, $overridesToApply)) {
+                $overridesToApply[$existingPerm] = 'default';
+            }
+        }
+
         // Save via authoritative PermissionService
         try {
             $this->permissionService->updatePermissions(
                 $target,
-                $overrides,
+                $overridesToApply,
                 $locationIds,
                 $newRole,
                 $user
@@ -798,7 +1005,7 @@ class TeamHandler
         }
 
         // Clear session
-        Cache::forget($cacheKey);
+        $this->clearEditorSession($user, $resolvedTargetId);
 
         $this->telegram->answerCallbackQuery(
             $callbackId,
@@ -825,7 +1032,7 @@ class TeamHandler
             "Updated permissions for {$target->name} (Role: {$newRole})."
         );
 
-        $this->viewStaffMember($callbackId, $chatId, $messageId, $targetId, $user);
+        $this->viewStaffMember($callbackId, $chatId, $messageId, $resolvedTargetId, $user, answerCallback: false);
     }
 
     /**
@@ -833,6 +1040,11 @@ class TeamHandler
      */
     protected function isFeatureAllowedInSession(string $role, string $permKey, array $overrides): bool
     {
+        // Owners always have all rights in PermissionService
+        if ($role === 'owner') {
+            return true;
+        }
+
         // Deny overrides allow
         if (isset($overrides[$permKey]) && $overrides[$permKey] === 'deny') {
             return false;
@@ -840,11 +1052,6 @@ class TeamHandler
 
         // Allow override
         if (isset($overrides[$permKey]) && $overrides[$permKey] === 'allow') {
-            return true;
-        }
-
-        // Check role presets
-        if ($role === 'owner') {
             return true;
         }
 
@@ -1064,11 +1271,13 @@ class TeamHandler
             return;
         }
 
-        // Swap roles
+        // Swap roles and bump perm_version so paired mobile apps refresh permissions
         $user->role = 'staff';
+        $user->perm_version = ($user->perm_version ?? 0) + 1;
         $user->save();
 
         $staff->role = 'owner';
+        $staff->perm_version = ($staff->perm_version ?? 0) + 1;
         $staff->save();
 
         ActivityLogger::log(

@@ -1312,29 +1312,50 @@ class TelegramRouter
             return;
         }
 
-        // Permission editor flows
+        // Permission editor flows (compact <= 64-byte callbacks + legacy compatibility)
         if (str_starts_with($action, 'ped_') || $action === 'ped') {
             if ($action === 'ped_start') {
                 $this->teamHandler->startPermissionEditor($cqId, $chatId, $messageId, $id, $user);
+            } elseif ($action === 'ped_b') {
+                $this->teamHandler->viewRolePresets($cqId, $chatId, $messageId, null, $user);
+            } elseif ($action === 'ped_r') {
+                $this->teamHandler->selectPresetRole($cqId, $chatId, $messageId, null, $id, $user);
             } elseif ($action === 'ped_role') {
                 $role = $parts[3] ?? '';
                 $this->teamHandler->selectPresetRole($cqId, $chatId, $messageId, $id, $role, $user);
+            } elseif ($action === 'ped_p') {
+                $page = (int) ($id ?: 1);
+                $this->teamHandler->viewFeatureToggles($cqId, $chatId, $messageId, null, $page, $user);
             } elseif ($action === 'ped_togs') {
                 $page = (int) ($parts[3] ?? 1);
                 $this->teamHandler->viewFeatureToggles($cqId, $chatId, $messageId, $id, $page, $user);
+            } elseif ($action === 'ped_t') {
+                $permKey = $id;
+                $page = (int) ($parts[3] ?? 1);
+                $this->teamHandler->toggleFeature($cqId, $chatId, $messageId, null, $permKey, $page, $user);
             } elseif ($action === 'ped_tog') {
                 $permKey = $parts[3] ?? '';
                 $page = (int) ($parts[4] ?? 1);
                 $this->teamHandler->toggleFeature($cqId, $chatId, $messageId, $id, $permKey, $page, $user);
+            } elseif ($action === 'ped_l') {
+                $this->teamHandler->viewLocationAccess($cqId, $chatId, $messageId, null, $user);
             } elseif ($action === 'ped_locs') {
                 $this->teamHandler->viewLocationAccess($cqId, $chatId, $messageId, $id, $user);
+            } elseif ($action === 'ped_tl') {
+                $this->teamHandler->toggleLocationAccess($cqId, $chatId, $messageId, null, $id, $user);
             } elseif ($action === 'ped_tloc') {
                 $locId = $parts[3] ?? '';
                 $this->teamHandler->toggleLocationAccess($cqId, $chatId, $messageId, $id, $locId, $user);
+            } elseif ($action === 'ped_s') {
+                $this->teamHandler->viewPermissionSummary($cqId, $chatId, $messageId, null, $user);
             } elseif ($action === 'ped_sum') {
                 $this->teamHandler->viewPermissionSummary($cqId, $chatId, $messageId, $id, $user);
+            } elseif ($action === 'ped_sv') {
+                $this->teamHandler->savePermissions($cqId, $chatId, $messageId, null, $user);
             } elseif ($action === 'ped_save') {
                 $this->teamHandler->savePermissions($cqId, $chatId, $messageId, $id, $user);
+            } else {
+                $this->telegram->answerCallbackQuery($cqId);
             }
             return;
         }
