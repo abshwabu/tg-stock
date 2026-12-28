@@ -318,8 +318,105 @@ void main() {
     expect(find.textContaining('Low Stock'), findsWidgets);
     expect(find.text('Backup Overdue'), findsOneWidget);
 
+    // Mark Low Stock as read -> disappears while Backup Overdue remains
+    await tester.tap(find.byKey(const Key('alert_read_low_stock')));
+    await tester.pumpAndSettle();
+    expect(find.byKey(const Key('alert_read_low_stock')), findsNothing);
+    expect(find.text('Backup Overdue'), findsOneWidget);
+
+    // Tap Clear all -> clears remaining alerts and shows All caught up
+    await tester.tap(find.byKey(const Key('alerts_clear_all_btn')));
+    await tester.pumpAndSettle();
+    expect(find.text('Backup Overdue'), findsNothing);
+    expect(find.text('All caught up! No active alerts.'), findsOneWidget);
+
     // Unmount HomeScreen cleanly so Drift StreamBuilders flush their zero-duration close timers
     await tester.pumpWidget(const SizedBox.shrink());
     await tester.pumpAndSettle();
+  });
+
+  test('markAlertRead hides recurring alerts for today and repeats them next day; optional updates stay dismissed per version', () async {
+    var fakeNow = DateTime(2026, 12, 28, 10, 0);
+    final dailySent = <_DispatchedNotif>[];
+    final clockService = NotificationService(
+      repository: repo,
+      nowProvider: () => fakeNow,
+      dispatcherOverride: ({
+        required int id,
+        required String title,
+        required String body,
+        required String channelId,
+        required String channelName,
+        String? channelDescription,
+        bool isUrgent = false,
+      }) async {
+        dailySent.add(_DispatchedNotif(
+          id: id,
+          title: title,
+          body: body,
+          channelId: channelId,
+          isUrgent: isUrgent,
+        ));
+      },
+    );
+
+    await repo.setDefaultLowStockThresholdMilli(5000);
+    await repo.createProduct(
+      name: 'Rice',
+      sellPriceCents: 15000,
+      openingStockMilli: 1000,
+      unit: 'kg',
+    );
+    const optionalUpdate = AppUpdateInfo(
+      latest: '1.2.0',
+      latestCode: 2050,
+      minSupported: '1.0.0',
+      minSupportedCode: 1,
+      downloadUrl: 'https://example.com/app.apk',
+      notesEn: 'Minor improvements',
+      notesAm: 'ማሻሻያ',
+      isUpdateAvailable: true,
+      isSyncBlocked: false,
+    );
+
+    // Day 1: both alerts visible and OS notification fires
+    await clockService.checkAndNotifyLowStockSummary();
+    expect(dailySent.length, 1);
+
+    final day1Alerts = await clockService.collectActiveAlerts(updateInfo: optionalUpdate);
+    expect(day1Alerts.any((a) => a.id == 'low_stock' && a.repeatDaily), isTrue);
+    expect(day1Alerts.any((a) => a.id == 'app_update' && !a.repeatDaily), isTrue);
+
+    // Clear all alerts on Day 1
+    await clockService.clearAllAlerts(day1Alerts);
+
+    // Still Day 1: both stay hidden
+    final day1AfterClear = await clockService.collectActiveAlerts(updateInfo: optionalUpdate);
+    expect(day1AfterClear, isEmpty);
+
+    // Advance to Day 2: recurring low_stock reappears & re-notifies daily; optional 1.2.0 update stays cleared
+    fakeNow = DateTime(2026, 12, 29, 9, 0);
+
+    final day2Alerts = await clockService.collectActiveAlerts(updateInfo: optionalUpdate);
+    expect(day2Alerts.any((a) => a.id == 'low_stock'), isTrue);
+    expect(day2Alerts.any((a) => a.id == 'app_update'), isFalse);
+
+    await clockService.checkAndNotifyLowStockSummary();
+    expect(dailySent.length, 2);
+
+    // Optional update reappears only if a newer version (1.3.0) is released
+    const newerUpdate = AppUpdateInfo(
+      latest: '1.3.0',
+      latestCode: 2060,
+      minSupported: '1.0.0',
+      minSupportedCode: 1,
+      downloadUrl: 'https://example.com/app.apk',
+      notesEn: 'New version',
+      notesAm: 'አዲስ ስሪት',
+      isUpdateAvailable: true,
+      isSyncBlocked: false,
+    );
+    final day2WithNewerUpdate = await clockService.collectActiveAlerts(updateInfo: newerUpdate);
+    expect(day2WithNewerUpdate.any((a) => a.id == 'app_update'), isTrue);
   });
 }

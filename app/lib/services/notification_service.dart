@@ -23,12 +23,18 @@ enum AppAlertKind {
 }
 
 class AppAlertItem {
+  final String id;
+  final String signature;
+  final bool repeatDaily;
   final AppAlertKind kind;
   final AppAlertSeverity severity;
   final String title;
   final String subtitle;
 
   const AppAlertItem({
+    required this.id,
+    required this.signature,
+    required this.repeatDaily,
     required this.kind,
     required this.severity,
     required this.title,
@@ -53,6 +59,7 @@ class NotificationService {
   final FlutterLocalNotificationsPlugin _plugin;
   final LedgerRepository repository;
   final LocalNotificationDispatcher? _dispatcherOverride;
+  final DateTime Function() _nowProvider;
 
   bool _initialized = false;
 
@@ -60,8 +67,10 @@ class NotificationService {
     FlutterLocalNotificationsPlugin? plugin,
     required this.repository,
     LocalNotificationDispatcher? dispatcherOverride,
+    DateTime Function()? nowProvider,
   })  : _plugin = plugin ?? FlutterLocalNotificationsPlugin(),
-        _dispatcherOverride = dispatcherOverride;
+        _dispatcherOverride = dispatcherOverride,
+        _nowProvider = nowProvider ?? DateTime.now;
 
   static const String lowStockChannelId = 'low_stock_channel';
   static const String licenseChannelId = 'license_alerts_channel';
@@ -247,7 +256,7 @@ class NotificationService {
     );
   }
 
-  String _todayKey() => DateFormat('yyyy-MM-dd').format(DateTime.now());
+  String _todayKey() => DateFormat('yyyy-MM-dd').format(_nowProvider());
 
   Future<bool> _shouldNotifyToday(String key, String signature) async {
     final expected = '${_todayKey()}|$signature';
@@ -257,6 +266,65 @@ class NotificationService {
 
   Future<void> _markNotifiedToday(String key, String signature) async {
     await repository.setSetting('notif_dedup_$key', '${_todayKey()}|$signature');
+  }
+
+  Future<bool> _isAlertDismissed(AppAlertItem alert) async {
+    final stored = await repository.getSetting('notif_dismissed_${alert.id}');
+    if (stored == null || stored.isEmpty) return false;
+    final expected = alert.repeatDaily
+        ? '${_todayKey()}|${alert.signature}'
+        : 'permanent|${alert.signature}';
+    return stored == expected;
+  }
+
+  /// Marks a single in-app alert as read/cleared.
+  /// Daily-repeating alerts stay cleared for the rest of today (unless their
+  /// underlying state changes) and reappear automatically tomorrow.
+  /// Non-repeating alerts stay cleared until their signature changes.
+  Future<void> markAlertRead(AppAlertItem alert) async {
+    final value = alert.repeatDaily
+        ? '${_todayKey()}|${alert.signature}'
+        : 'permanent|${alert.signature}';
+    await repository.setSetting('notif_dismissed_${alert.id}', value);
+    await _cancelTrayNotificationsForKind(alert.kind);
+  }
+
+  /// Marks all provided alerts as read/cleared and clears their OS tray notifications.
+  Future<void> clearAllAlerts(Iterable<AppAlertItem> alerts) async {
+    for (final alert in alerts) {
+      await markAlertRead(alert);
+    }
+  }
+
+  Future<void> _cancelTrayNotificationsForKind(AppAlertKind kind) async {
+    if (_dispatcherOverride != null) return;
+    try {
+      await init();
+      switch (kind) {
+        case AppAlertKind.license:
+          await _plugin.cancel(id: notifIdLicenseExpired);
+          await _plugin.cancel(id: notifIdLicense1Day);
+          await _plugin.cancel(id: notifIdLicense3Days);
+          await _plugin.cancel(id: notifIdLicense7Days);
+          await _plugin.cancel(id: notifIdLicenseClock);
+          break;
+        case AppAlertKind.lowStock:
+          await _plugin.cancel(id: notifIdLowStockSummary);
+          break;
+        case AppAlertKind.dube:
+          await _plugin.cancel(id: notifIdDubeReminder);
+          break;
+        case AppAlertKind.backup:
+          await _plugin.cancel(id: notifIdBackupOverdue);
+          break;
+        case AppAlertKind.appUpdate:
+          await _plugin.cancel(id: notifIdAppUpdate);
+          break;
+        case AppAlertKind.unverifiedPayments:
+          await _plugin.cancel(id: notifIdPaymentVerified);
+          break;
+      }
+    } catch (_) {}
   }
 
   /// Triggers an immediate low-stock / out-of-stock notification when a sale or
@@ -516,7 +584,7 @@ class NotificationService {
       final lastBackupMs = await repository.getLastBackupMs();
       final daysAgo = lastBackupMs == null
           ? -1
-          : DateTime.now().difference(DateTime.fromMillisecondsSinceEpoch(lastBackupMs)).inDays;
+          : _nowProvider().difference(DateTime.fromMillisecondsSinceEpoch(lastBackupMs)).inDays;
       final sig = 'overdue:$daysAgo';
       if (!await _shouldNotifyToday('backup_overdue', sig)) return;
 
@@ -561,8 +629,17 @@ class NotificationService {
       final importantEnabled = await repository.isImportantNotificationsEnabled();
       if (!masterEnabled || !importantEnabled) return;
 
-      final sig = '${updateInfo.latest}:${updateInfo.isSyncBlocked}';
-      if (!await _shouldNotifyToday('app_update', sig)) return;
+      if (updateInfo.isSyncBlocked) {
+        final sig = '${updateInfo.latest}:required';
+        if (!await _shouldNotifyToday('app_update', sig)) return;
+      } else {
+        final dismissed = await repository.getSetting('notif_dismissed_app_update');
+        if (dismissed == 'permanent|${updateInfo.latest}:optional') return;
+        final sig = '${updateInfo.latest}:optional';
+        if (!await _shouldNotifyToday('app_update', sig)) return;
+      }
+
+      final sig = '${updateInfo.latest}:${updateInfo.isSyncBlocked ? 'required' : 'optional'}';
 
       final lang = await repository.getLanguage();
       final channelName = lang == 'om'
@@ -752,11 +829,14 @@ class NotificationService {
       return en;
     }
 
-    // 1. License alerts
+    // 1. License alerts (repeat daily until renewed)
     if (licenseGate != null) {
       final res = licenseGate.currentResult;
       if (res.state == LicenseState.expired) {
         alerts.add(AppAlertItem(
+          id: 'license',
+          signature: 'expired',
+          repeatDaily: true,
           kind: AppAlertKind.license,
           severity: AppAlertSeverity.critical,
           title: t(en: 'License Expired', am: 'የፈቃድ ጊዜ አልቋል', om: 'Hayyamni Dhumateera'),
@@ -769,6 +849,9 @@ class NotificationService {
       } else if (res.state == LicenseState.grace) {
         final d = res.daysLeft ?? 0;
         alerts.add(AppAlertItem(
+          id: 'license',
+          signature: 'grace:$d',
+          repeatDaily: true,
           kind: AppAlertKind.license,
           severity: AppAlertSeverity.critical,
           title: t(en: 'License Grace Period', am: 'የፈቃድ ችሮታ ጊዜ', om: 'Yeroo Dhifamaa Hayyamaa'),
@@ -781,6 +864,9 @@ class NotificationService {
       } else if (res.state == LicenseState.expiring && res.daysLeft != null) {
         final d = res.daysLeft!;
         alerts.add(AppAlertItem(
+          id: 'license',
+          signature: 'expiring:$d',
+          repeatDaily: true,
           kind: AppAlertKind.license,
           severity: d <= 3 ? AppAlertSeverity.critical : AppAlertSeverity.warning,
           title: t(en: 'License Expiring Soon', am: 'ፈቃድዎ ሊያልቅ ነው', om: 'Hayyamni Dhumuuf Jira'),
@@ -792,6 +878,9 @@ class NotificationService {
         ));
       } else if (res.isClockSuspect) {
         alerts.add(AppAlertItem(
+          id: 'license_clock',
+          signature: 'clock_suspect',
+          repeatDaily: true,
           kind: AppAlertKind.license,
           severity: AppAlertSeverity.warning,
           title: t(en: 'Device Clock Warning', am: 'የስልክ ሰዓት ማስጠንቀቂያ', om: 'Akeekkachiisa Sa\'aatii'),
@@ -804,7 +893,7 @@ class NotificationService {
       }
     }
 
-    // 2. Low stock & out of stock
+    // 2. Low stock & out of stock (repeat daily until restocked)
     if (effectivePerms.canAccessProductsScreen || effectivePerms.can('products.view')) {
       final locEnabled = await repository.getLocationsEnabled();
       final activeLoc = locEnabled ? await repository.getActiveLocation() : null;
@@ -814,6 +903,9 @@ class NotificationService {
         final preview = lowItems.take(3).map((e) => e.product.displayName).join(', ');
         final more = lowItems.length > 3 ? ' +${lowItems.length - 3}' : '';
         alerts.add(AppAlertItem(
+          id: 'low_stock',
+          signature: '${lowItems.length}:$outCount',
+          repeatDaily: true,
           kind: AppAlertKind.lowStock,
           severity: outCount > 0 ? AppAlertSeverity.critical : AppAlertSeverity.warning,
           title: outCount > 0
@@ -832,11 +924,14 @@ class NotificationService {
       }
     }
 
-    // 3. Dube due today / overdue
+    // 3. Dube due today / overdue (repeat daily until paid)
     if (effectivePerms.canViewDube) {
       final dubeCounts = await _countDubeDueAndOverdue();
       if (dubeCounts.dueToday > 0 || dubeCounts.overdue > 0) {
         alerts.add(AppAlertItem(
+          id: 'dube',
+          signature: '${dubeCounts.dueToday}:${dubeCounts.overdue}',
+          repeatDaily: true,
           kind: AppAlertKind.dube,
           severity: dubeCounts.overdue > 0 ? AppAlertSeverity.critical : AppAlertSeverity.warning,
           title: t(en: 'Dube Payments Due', am: 'የደረሱ የዱቤ ክፍያዎች', om: 'Kaffaltii Liqii Gahe'),
@@ -855,14 +950,17 @@ class NotificationService {
       }
     }
 
-    // 4. Backup overdue
+    // 4. Backup overdue (repeat daily until backed up)
     if (backupService != null && (effectivePerms.isOwner || effectivePerms.canExport)) {
       if (await backupService.isBackupOverdue()) {
         final lastMs = await repository.getLastBackupMs();
         final days = lastMs == null
             ? null
-            : DateTime.now().difference(DateTime.fromMillisecondsSinceEpoch(lastMs)).inDays;
+            : _nowProvider().difference(DateTime.fromMillisecondsSinceEpoch(lastMs)).inDays;
         alerts.add(AppAlertItem(
+          id: 'backup',
+          signature: 'overdue:${days ?? -1}',
+          repeatDaily: true,
           kind: AppAlertKind.backup,
           severity: AppAlertSeverity.warning,
           title: t(en: 'Backup Overdue', am: 'ባካፕ ያስፈልጋል', om: 'Koppiin Barbaachisa'),
@@ -881,9 +979,12 @@ class NotificationService {
       }
     }
 
-    // 5. App update available
+    // 5. App update available (required repeats daily; optional dismisses for this version)
     if (updateInfo != null && updateInfo.isUpdateAvailable) {
       alerts.add(AppAlertItem(
+        id: 'app_update',
+        signature: '${updateInfo.latest}:${updateInfo.isSyncBlocked ? 'required' : 'optional'}',
+        repeatDaily: updateInfo.isSyncBlocked,
         kind: AppAlertKind.appUpdate,
         severity: updateInfo.isSyncBlocked ? AppAlertSeverity.critical : AppAlertSeverity.info,
         title: updateInfo.isSyncBlocked
@@ -905,11 +1006,14 @@ class NotificationService {
       ));
     }
 
-    // 6. Unverified digital payments (when SMS verification is active)
+    // 6. Unverified digital payments (repeat daily while unverified payments remain)
     try {
       final unverified = await repository.db.listUnverifiedDigitalPayments();
       if (unverified.isNotEmpty) {
         alerts.add(AppAlertItem(
+          id: 'unverified_payments',
+          signature: 'count:${unverified.length}',
+          repeatDaily: true,
           kind: AppAlertKind.unverifiedPayments,
           severity: AppAlertSeverity.info,
           title: t(
@@ -926,7 +1030,15 @@ class NotificationService {
       }
     } catch (_) {}
 
-    return alerts;
+    // Filter out alerts already marked as read/cleared (daily ones reappear next day or on state change)
+    final visibleAlerts = <AppAlertItem>[];
+    for (final alert in alerts) {
+      if (!await _isAlertDismissed(alert)) {
+        visibleAlerts.add(alert);
+      }
+    }
+
+    return visibleAlerts;
   }
 
   /// Configures or cancels the daily sales summary reminder locally.
@@ -1016,7 +1128,7 @@ class NotificationService {
   }
 
   Future<({int dueToday, int overdue})> _countDubeDueAndOverdue() async {
-    final today = DateFormat('yyyy-MM-dd').format(DateTime.now());
+    final today = DateFormat('yyyy-MM-dd').format(_nowProvider());
     final customers = await repository.listCustomers();
     int dueTodayCount = 0;
     int overdueCount = 0;

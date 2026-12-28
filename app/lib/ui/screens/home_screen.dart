@@ -265,14 +265,15 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
   }
 
   Future<void> _showAlertsSheet() async {
-    final alerts = await _notificationService.collectActiveAlerts(
+    final initialAlerts = await _notificationService.collectActiveAlerts(
       licenseGate: widget.licenseGate,
       backupService: _backupService,
       updateInfo: _updateInfo,
       perms: _perms,
     );
     if (!mounted) return;
-    setState(() => _activeAlerts = alerts);
+    final sheetAlerts = List<AppAlertItem>.from(initialAlerts);
+    setState(() => _activeAlerts = List<AppAlertItem>.from(sheetAlerts));
 
     await showModalBottomSheet<void>(
       context: context,
@@ -280,152 +281,228 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
       shape: const RoundedRectangleBorder(
         borderRadius: BorderRadius.vertical(top: Radius.circular(20)),
       ),
-      builder: (ctx) {
-        final isDark = Theme.of(ctx).brightness == Brightness.dark;
-        return SafeArea(
-          child: Padding(
-            padding: const EdgeInsets.fromLTRB(16, 12, 16, 20),
-            child: Column(
-              mainAxisSize: MainAxisSize.min,
-              crossAxisAlignment: CrossAxisAlignment.stretch,
-              children: [
-                Center(
-                  child: Container(
-                    width: 40,
-                    height: 4,
-                    decoration: BoxDecoration(
-                      color: Theme.of(ctx).colorScheme.outlineVariant,
-                      borderRadius: BorderRadius.circular(2),
-                    ),
-                  ),
-                ),
-                const SizedBox(height: 12),
-                Row(
-                  children: [
-                    const Icon(Icons.notifications_active_outlined, size: 22),
-                    const SizedBox(width: 8),
-                    Expanded(
-                      child: Text(
-                        _t(
-                          en: 'Notifications (${alerts.length})',
-                          am: 'ማሳወቂያዎች (${alerts.length})',
-                          om: 'Beeksisa (${alerts.length})',
-                        ),
-                        style: const TextStyle(fontSize: 17, fontWeight: FontWeight.bold),
+      builder: (ctx) => StatefulBuilder(
+        builder: (ctx, setSheetState) {
+          final isDark = Theme.of(ctx).brightness == Brightness.dark;
+          final hasDailyRepeating = sheetAlerts.any((a) => a.repeatDaily);
+
+          return SafeArea(
+            child: Padding(
+              padding: const EdgeInsets.fromLTRB(16, 12, 16, 20),
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  Center(
+                    child: Container(
+                      width: 40,
+                      height: 4,
+                      decoration: BoxDecoration(
+                        color: Theme.of(ctx).colorScheme.outlineVariant,
+                        borderRadius: BorderRadius.circular(2),
                       ),
                     ),
-                    IconButton(
-                      icon: const Icon(Icons.close),
-                      onPressed: () => Navigator.of(ctx).pop(),
-                    ),
-                  ],
-                ),
-                const Divider(height: 12),
-                if (alerts.isEmpty)
-                  Padding(
-                    padding: const EdgeInsets.symmetric(vertical: 28),
-                    child: Column(
-                      children: [
-                        Icon(
-                          Icons.check_circle_outline_rounded,
-                          size: 48,
-                          color: isDark ? AppColors.successDark : AppColors.success,
-                        ),
-                        const SizedBox(height: 10),
-                        Text(
+                  ),
+                  const SizedBox(height: 12),
+                  Row(
+                    children: [
+                      const Icon(Icons.notifications_active_outlined, size: 22),
+                      const SizedBox(width: 8),
+                      Expanded(
+                        child: Text(
                           _t(
-                            en: 'All caught up! No active alerts.',
-                            am: 'ሁሉም ነገር ጥሩ ነው! ምንም ማሳሰቢያ የለም።',
-                            om: 'Hundumtuu gaariidha! Akeekkachiisni hin jiru.',
+                            en: 'Notifications (${sheetAlerts.length})',
+                            am: 'ማሳወቂያዎች (${sheetAlerts.length})',
+                            om: 'Beeksisa (${sheetAlerts.length})',
                           ),
-                          style: TextStyle(
-                            fontSize: 14,
+                          style: const TextStyle(fontSize: 17, fontWeight: FontWeight.bold),
+                        ),
+                      ),
+                      if (sheetAlerts.isNotEmpty)
+                        TextButton.icon(
+                          key: const Key('alerts_clear_all_btn'),
+                          style: TextButton.styleFrom(
+                            padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+                            minimumSize: const Size(0, 36),
+                          ),
+                          onPressed: () async {
+                            final toClear = List<AppAlertItem>.from(sheetAlerts);
+                            await _notificationService.clearAllAlerts(toClear);
+                            sheetAlerts.clear();
+                            setSheetState(() {});
+                            if (mounted) {
+                              setState(() => _activeAlerts = []);
+                            }
+                          },
+                          icon: const Icon(Icons.done_all_rounded, size: 17),
+                          label: Text(
+                            _t(en: 'Clear all', am: 'ሁሉንም አጽዳ', om: 'Hunda haqi'),
+                            style: const TextStyle(fontSize: 12.5, fontWeight: FontWeight.w600),
+                          ),
+                        ),
+                      IconButton(
+                        icon: const Icon(Icons.close),
+                        onPressed: () => Navigator.of(ctx).pop(),
+                      ),
+                    ],
+                  ),
+                  const Divider(height: 12),
+                  if (sheetAlerts.isEmpty)
+                    Padding(
+                      padding: const EdgeInsets.symmetric(vertical: 28),
+                      child: Column(
+                        children: [
+                          Icon(
+                            Icons.check_circle_outline_rounded,
+                            size: 48,
+                            color: isDark ? AppColors.successDark : AppColors.success,
+                          ),
+                          const SizedBox(height: 10),
+                          Text(
+                            _t(
+                              en: 'All caught up! No active alerts.',
+                              am: 'ሁሉም ነገር ጥሩ ነው! ምንም ማሳሰቢያ የለም።',
+                              om: 'Hundumtuu gaariidha! Akeekkachiisni hin jiru.',
+                            ),
+                            style: TextStyle(
+                              fontSize: 14,
+                              color: Theme.of(ctx).colorScheme.onSurfaceVariant,
+                            ),
+                          ),
+                        ],
+                      ),
+                    )
+                  else ...[
+                    ConstrainedBox(
+                      constraints: BoxConstraints(
+                        maxHeight: MediaQuery.of(ctx).size.height * 0.52,
+                      ),
+                      child: ListView.separated(
+                        shrinkWrap: true,
+                        itemCount: sheetAlerts.length,
+                        separatorBuilder: (_, __) => const SizedBox(height: 8),
+                        itemBuilder: (ctx, i) {
+                          final alert = sheetAlerts[i];
+                          final tokens = switch (alert.severity) {
+                            AppAlertSeverity.critical => AppColors.dangerTokens(isDark),
+                            AppAlertSeverity.warning => AppColors.warningTokens(isDark),
+                            AppAlertSeverity.info => AppColors.infoTokens(isDark),
+                          };
+                          final icon = switch (alert.kind) {
+                            AppAlertKind.license => Icons.verified_user_outlined,
+                            AppAlertKind.lowStock => Icons.inventory_2_outlined,
+                            AppAlertKind.dube => Icons.account_balance_wallet_outlined,
+                            AppAlertKind.backup => Icons.backup_outlined,
+                            AppAlertKind.appUpdate => Icons.system_update_rounded,
+                            AppAlertKind.unverifiedPayments => Icons.receipt_long_outlined,
+                          };
+                          return Material(
+                            color: tokens.bg,
+                            borderRadius: BorderRadius.circular(12),
+                            child: InkWell(
+                              borderRadius: BorderRadius.circular(12),
+                              onTap: () {
+                                Navigator.of(ctx).pop();
+                                _handleAlertTap(alert);
+                              },
+                              child: Container(
+                                padding: const EdgeInsets.fromLTRB(12, 10, 6, 10),
+                                decoration: BoxDecoration(
+                                  borderRadius: BorderRadius.circular(12),
+                                  border: Border.all(color: tokens.border),
+                                ),
+                                child: Row(
+                                  children: [
+                                    Icon(icon, color: tokens.fg, size: 22),
+                                    const SizedBox(width: 12),
+                                    Expanded(
+                                      child: Column(
+                                        crossAxisAlignment: CrossAxisAlignment.start,
+                                        children: [
+                                          Text(
+                                            alert.title,
+                                            style: TextStyle(
+                                              fontWeight: FontWeight.bold,
+                                              fontSize: 13.5,
+                                              color: tokens.fg,
+                                            ),
+                                          ),
+                                          const SizedBox(height: 2),
+                                          Text(
+                                            alert.subtitle,
+                                            style: TextStyle(
+                                              fontSize: 12,
+                                              color: Theme.of(ctx).colorScheme.onSurfaceVariant,
+                                            ),
+                                          ),
+                                        ],
+                                      ),
+                                    ),
+                                    IconButton(
+                                      key: Key('alert_read_${alert.id}'),
+                                      tooltip: _t(
+                                        en: 'Mark as read',
+                                        am: 'እንደተነበበ ምልክት አድርግ',
+                                        om: 'Akka dubbifameetti galmeessi',
+                                      ),
+                                      visualDensity: VisualDensity.compact,
+                                      icon: Icon(
+                                        Icons.check_circle_outline_rounded,
+                                        color: tokens.fg,
+                                        size: 21,
+                                      ),
+                                      onPressed: () async {
+                                        await _notificationService.markAlertRead(alert);
+                                        sheetAlerts.removeWhere((a) => a.id == alert.id);
+                                        setSheetState(() {});
+                                        if (mounted) {
+                                          setState(
+                                            () => _activeAlerts = List<AppAlertItem>.from(sheetAlerts),
+                                          );
+                                        }
+                                      },
+                                    ),
+                                  ],
+                                ),
+                              ),
+                            ),
+                          );
+                        },
+                      ),
+                    ),
+                    if (hasDailyRepeating) ...[
+                      const SizedBox(height: 10),
+                      Row(
+                        children: [
+                          Icon(
+                            Icons.repeat_rounded,
+                            size: 14,
                             color: Theme.of(ctx).colorScheme.onSurfaceVariant,
                           ),
-                        ),
-                      ],
-                    ),
-                  )
-                else
-                  ConstrainedBox(
-                    constraints: BoxConstraints(
-                      maxHeight: MediaQuery.of(ctx).size.height * 0.55,
-                    ),
-                    child: ListView.separated(
-                      shrinkWrap: true,
-                      itemCount: alerts.length,
-                      separatorBuilder: (_, __) => const SizedBox(height: 8),
-                      itemBuilder: (ctx, i) {
-                        final alert = alerts[i];
-                        final tokens = switch (alert.severity) {
-                          AppAlertSeverity.critical => AppColors.dangerTokens(isDark),
-                          AppAlertSeverity.warning => AppColors.warningTokens(isDark),
-                          AppAlertSeverity.info => AppColors.infoTokens(isDark),
-                        };
-                        final icon = switch (alert.kind) {
-                          AppAlertKind.license => Icons.verified_user_outlined,
-                          AppAlertKind.lowStock => Icons.inventory_2_outlined,
-                          AppAlertKind.dube => Icons.account_balance_wallet_outlined,
-                          AppAlertKind.backup => Icons.backup_outlined,
-                          AppAlertKind.appUpdate => Icons.system_update_rounded,
-                          AppAlertKind.unverifiedPayments => Icons.receipt_long_outlined,
-                        };
-                        return Material(
-                          color: tokens.bg,
-                          borderRadius: BorderRadius.circular(12),
-                          child: InkWell(
-                            borderRadius: BorderRadius.circular(12),
-                            onTap: () {
-                              Navigator.of(ctx).pop();
-                              _handleAlertTap(alert);
-                            },
-                            child: Container(
-                              padding: const EdgeInsets.all(12),
-                              decoration: BoxDecoration(
-                                borderRadius: BorderRadius.circular(12),
-                                border: Border.all(color: tokens.border),
+                          const SizedBox(width: 6),
+                          Expanded(
+                            child: Text(
+                              _t(
+                                en: 'Recurring reminders (low stock, license, due dube, backup) repeat daily until resolved.',
+                                am: 'አስፈላጊ ማሳሰቢያዎች (ዝቅተኛ ስቶክ፣ ፈቃድ፣ ዱቤ፣ ባካፕ) እስኪፈቱ ድረስ በየቀኑ ይደገማሉ።',
+                                om: 'Yaadachiisni barbaachisaan (kuusaa, hayyama, liqii, koppii) hanga furamanitti guyyaa guyyaan irra deebi\'amu.',
                               ),
-                              child: Row(
-                                children: [
-                                  Icon(icon, color: tokens.fg, size: 22),
-                                  const SizedBox(width: 12),
-                                  Expanded(
-                                    child: Column(
-                                      crossAxisAlignment: CrossAxisAlignment.start,
-                                      children: [
-                                        Text(
-                                          alert.title,
-                                          style: TextStyle(
-                                            fontWeight: FontWeight.bold,
-                                            fontSize: 13.5,
-                                            color: tokens.fg,
-                                          ),
-                                        ),
-                                        const SizedBox(height: 2),
-                                        Text(
-                                          alert.subtitle,
-                                          style: TextStyle(
-                                            fontSize: 12,
-                                            color: Theme.of(ctx).colorScheme.onSurfaceVariant,
-                                          ),
-                                        ),
-                                      ],
-                                    ),
-                                  ),
-                                  Icon(Icons.chevron_right, color: tokens.fg, size: 20),
-                                ],
+                              style: TextStyle(
+                                fontSize: 11.5,
+                                color: Theme.of(ctx).colorScheme.onSurfaceVariant,
                               ),
                             ),
                           ),
-                        );
-                      },
-                    ),
-                  ),
-              ],
+                        ],
+                      ),
+                    ],
+                  ],
+                ],
+              ),
             ),
-          ),
-        );
-      },
+          );
+        },
+      ),
     );
   }
 
