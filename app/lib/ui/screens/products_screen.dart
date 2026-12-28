@@ -9,6 +9,7 @@ import '../../database/app_database.dart';
 import '../../repositories/ledger_repository.dart';
 import '../../services/demo_data_service.dart';
 import '../../services/product_image_service.dart';
+import '../../services/user_access_service.dart';
 import '../../utils/money_formatter.dart';
 import '../../utils/quantity_formatter.dart';
 import '../theme.dart';
@@ -22,6 +23,7 @@ class ProductsScreen extends StatefulWidget {
   final VoidCallback? onMutation;
   final bool initialFilterLowStock;
   final Future<File?> Function(ImageSource source)? imagePicker;
+  final UserAccessService? userAccessService;
 
   const ProductsScreen({
     super.key,
@@ -29,6 +31,7 @@ class ProductsScreen extends StatefulWidget {
     this.onMutation,
     this.initialFilterLowStock = false,
     this.imagePicker,
+    this.userAccessService,
   });
 
   @override
@@ -37,6 +40,9 @@ class ProductsScreen extends StatefulWidget {
 
 class _ProductsScreenState extends State<ProductsScreen> {
   late final DemoDataService _demoService;
+  late final UserAccessService _accessService;
+  bool _ownsAccessService = false;
+  UserPermissions _perms = UserPermissions.ownerDefault;
   final _searchController = TextEditingController();
   String _searchQuery = '';
   String _selectedKindFilter = 'all';
@@ -49,6 +55,18 @@ class _ProductsScreenState extends State<ProductsScreen> {
     super.initState();
     _filterLowStockOnly = widget.initialFilterLowStock;
     _demoService = DemoDataService(repository: widget.repository);
+    if (widget.userAccessService != null) {
+      _accessService = widget.userAccessService!;
+    } else if (UserAccessService.instance != null) {
+      _accessService = UserAccessService.instance!;
+    } else {
+      _accessService = UserAccessService(db: widget.repository.db);
+      _ownsAccessService = true;
+    }
+    _perms = _accessService.current;
+    _accessService.load().then((p) {
+      if (mounted) setState(() => _perms = p);
+    });
     _checkDemoStatus();
   }
 
@@ -92,6 +110,9 @@ class _ProductsScreenState extends State<ProductsScreen> {
 
   @override
   void dispose() {
+    if (_ownsAccessService) {
+      _accessService.dispose();
+    }
     _searchDebounceTimer?.cancel();
     _searchController.dispose();
     super.dispose();
@@ -1534,9 +1555,13 @@ class _ProductsScreenState extends State<ProductsScreen> {
               const SizedBox(height: 6),
               if (isStockable)
                 Text(
-                  sheetIsAm
-                      ? 'ስቶክ: $stockFormatted ${p.unit} • መግዣ: ${MoneyFormatter.formatCents(p.costPriceCents)}'
-                      : 'Stock: $stockFormatted ${p.unit} • Cost: ${MoneyFormatter.formatCents(p.costPriceCents)}',
+                  _perms.canViewCost
+                      ? (sheetIsAm
+                          ? 'ስቶክ: $stockFormatted ${p.unit} • መግዣ: ${MoneyFormatter.formatCents(p.costPriceCents)}'
+                          : 'Stock: $stockFormatted ${p.unit} • Cost: ${MoneyFormatter.formatCents(p.costPriceCents)}')
+                      : (sheetIsAm
+                          ? 'ስቶክ: $stockFormatted ${p.unit}'
+                          : 'Stock: $stockFormatted ${p.unit}'),
                   style: TextStyle(color: Theme.of(context).colorScheme.onSurfaceVariant, fontSize: 13),
                 )
               else if (item.isService)
@@ -1588,75 +1613,81 @@ class _ProductsScreenState extends State<ProductsScreen> {
                 ),
               ],
               const Divider(height: 20),
-              if (isStockable) ...[
-                ListTile(
-                  dense: true,
-                  leading: const Icon(Icons.add_shopping_cart, color: Colors.green),
-                  title: Text(sheetIsAm ? 'ገቢ መዝግብ' : 'Stock In'),
-                  onTap: () {
-                    Navigator.of(ctx).pop();
-                    Navigator.of(context).push(
-                      MaterialPageRoute(
-                        builder: (c) => StockInScreen(
-                          repository: widget.repository,
-                          onMutation: widget.onMutation,
+              if (isStockable && (_perms.canStockIn || _perms.canAdjustStock || _perms.canTransfer)) ...[
+                if (_perms.canStockIn)
+                  ListTile(
+                    dense: true,
+                    leading: const Icon(Icons.add_shopping_cart, color: Colors.green),
+                    title: Text(sheetIsAm ? 'ገቢ መዝግብ' : 'Stock In'),
+                    onTap: () {
+                      Navigator.of(ctx).pop();
+                      Navigator.of(context).push(
+                        MaterialPageRoute(
+                          builder: (c) => StockInScreen(
+                            repository: widget.repository,
+                            onMutation: widget.onMutation,
+                          ),
                         ),
-                      ),
-                    );
-                  },
-                ),
-                ListTile(
-                  dense: true,
-                  leading: const Icon(Icons.tune, color: Colors.orange),
-                  title: Text(sheetIsAm ? 'ስቶክ ማስተካከል' : 'Adjust Stock'),
-                  onTap: () {
-                    Navigator.of(ctx).pop();
-                    Navigator.of(context).push(
-                      MaterialPageRoute(
-                        builder: (c) => AdjustScreen(
-                          repository: widget.repository,
-                          onMutation: widget.onMutation,
+                      );
+                    },
+                  ),
+                if (_perms.canAdjustStock)
+                  ListTile(
+                    dense: true,
+                    leading: const Icon(Icons.tune, color: Colors.orange),
+                    title: Text(sheetIsAm ? 'ስቶክ ማስተካከል' : 'Adjust Stock'),
+                    onTap: () {
+                      Navigator.of(ctx).pop();
+                      Navigator.of(context).push(
+                        MaterialPageRoute(
+                          builder: (c) => AdjustScreen(
+                            repository: widget.repository,
+                            onMutation: widget.onMutation,
+                          ),
                         ),
-                      ),
-                    );
-                  },
-                ),
-                ListTile(
-                  dense: true,
-                  leading: const Icon(Icons.swap_horiz, color: Colors.teal),
-                  title: Text(sheetIsAm ? 'ዕቃ ማስተላለፍ' : 'Transfer'),
-                  onTap: () {
-                    Navigator.of(ctx).pop();
-                    Navigator.of(context).push(
-                      MaterialPageRoute(
-                        builder: (c) => TransferScreen(
-                          repository: widget.repository,
-                          onMutation: widget.onMutation,
+                      );
+                    },
+                  ),
+                if (_perms.canTransfer)
+                  ListTile(
+                    dense: true,
+                    leading: const Icon(Icons.swap_horiz, color: Colors.teal),
+                    title: Text(sheetIsAm ? 'ዕቃ ማስተላለፍ' : 'Transfer'),
+                    onTap: () {
+                      Navigator.of(ctx).pop();
+                      Navigator.of(context).push(
+                        MaterialPageRoute(
+                          builder: (c) => TransferScreen(
+                            repository: widget.repository,
+                            onMutation: widget.onMutation,
+                          ),
                         ),
-                      ),
-                    );
-                  },
-                ),
-                const Divider(height: 12),
+                      );
+                    },
+                  ),
+                if (_perms.canEditProducts || _perms.canDeleteProducts)
+                  const Divider(height: 12),
               ],
-              ListTile(
-                dense: true,
-                leading: const Icon(Icons.edit_outlined, color: Colors.blue),
-                title: Text(sheetIsAm ? 'መረጃ አሻሽል' : 'Edit Details'),
-                onTap: () {
-                  Navigator.of(ctx).pop();
-                  _showAddOrEditProductDialog(existing: p);
-                },
-              ),
-              ListTile(
-                dense: true,
-                leading: const Icon(Icons.delete_outline, color: Colors.red),
-                title: Text(sheetIsAm ? 'ዕቃ ሰርዝ' : 'Delete Product'),
-                onTap: () {
-                  Navigator.of(ctx).pop();
-                  _confirmDeleteProduct(p);
-                },
-              ),
+              if (_perms.canEditProducts)
+                ListTile(
+                  dense: true,
+                  leading: const Icon(Icons.edit_outlined, color: Colors.blue),
+                  title: Text(sheetIsAm ? 'መረጃ አሻሽል' : 'Edit Details'),
+                  onTap: () {
+                    Navigator.of(ctx).pop();
+                    _showAddOrEditProductDialog(existing: p);
+                  },
+                ),
+              if (_perms.canDeleteProducts)
+                ListTile(
+                  dense: true,
+                  leading: const Icon(Icons.delete_outline, color: Colors.red),
+                  title: Text(sheetIsAm ? 'ዕቃ ሰርዝ' : 'Delete Product'),
+                  onTap: () {
+                    Navigator.of(ctx).pop();
+                    _confirmDeleteProduct(p);
+                  },
+                ),
             ],
           ),
         );
@@ -2022,11 +2053,13 @@ class _ProductsScreenState extends State<ProductsScreen> {
           ),
         ],
       ),
-      floatingActionButton: FloatingActionButton.extended(
-        onPressed: () => _showAddOrEditProductDialog(),
-        icon: const Icon(Icons.add),
-        label: Text(isAm ? 'አዲስ ዕቃ መዝግብ' : 'Add Product'),
-      ),
+      floatingActionButton: _perms.canCreateProducts
+          ? FloatingActionButton.extended(
+              onPressed: () => _showAddOrEditProductDialog(),
+              icon: const Icon(Icons.add),
+              label: Text(isAm ? 'አዲስ ዕቃ መዝግብ' : 'Add Product'),
+            )
+          : null,
     );
   }
 }

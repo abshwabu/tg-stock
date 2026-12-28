@@ -7,6 +7,7 @@ import '../../database/app_database.dart';
 import '../../repositories/ledger_repository.dart';
 import '../../services/backup_service.dart';
 import '../../services/payment_verification_service.dart';
+import '../../services/user_access_service.dart';
 import '../../utils/money_formatter.dart';
 import '../../utils/quantity_formatter.dart';
 import '../theme.dart';
@@ -19,6 +20,7 @@ class HistoryScreen extends StatefulWidget {
   final VoidCallback? onMutation;
   final BackupService? backupService;
   final PaymentVerificationService? paymentVerificationService;
+  final UserAccessService? userAccessService;
 
   const HistoryScreen({
     super.key,
@@ -26,6 +28,7 @@ class HistoryScreen extends StatefulWidget {
     this.onMutation,
     this.backupService,
     this.paymentVerificationService,
+    this.userAccessService,
   });
 
   @override
@@ -35,6 +38,9 @@ class HistoryScreen extends StatefulWidget {
 class _HistoryScreenState extends State<HistoryScreen> with SingleTickerProviderStateMixin {
   late final TabController _tabController;
   late final BackupService _backupService;
+  late final UserAccessService _accessService;
+  bool _ownsAccessService = false;
+  UserPermissions _perms = UserPermissions.ownerDefault;
   PaymentVerificationService? _verificationService;
   bool _ownsVerificationService = false;
   String _selectedFilter = 'all';
@@ -50,6 +56,18 @@ class _HistoryScreenState extends State<HistoryScreen> with SingleTickerProvider
     _tabController = TabController(length: 2, vsync: this);
     _backupService = widget.backupService ??
         BackupService(db: widget.repository.db, repository: widget.repository);
+    if (widget.userAccessService != null) {
+      _accessService = widget.userAccessService!;
+    } else if (UserAccessService.instance != null) {
+      _accessService = UserAccessService.instance!;
+    } else {
+      _accessService = UserAccessService(db: widget.repository.db);
+      _ownsAccessService = true;
+    }
+    _perms = _accessService.current;
+    if (_perms.ownSalesOnly && !_perms.canStockIn && !_perms.canAdjustStock && !_perms.canTransfer) {
+      _selectedFilter = 'sale';
+    }
     if (widget.paymentVerificationService != null) {
       _verificationService = widget.paymentVerificationService;
     } else if (PaymentVerificationService.instance != null) {
@@ -77,16 +95,26 @@ class _HistoryScreenState extends State<HistoryScreen> with SingleTickerProvider
     if (_ownsVerificationService) {
       _verificationService?.dispose();
     }
+    if (_ownsAccessService) {
+      _accessService.dispose();
+    }
     _tabController.dispose();
     _countdownTimer?.cancel();
     super.dispose();
   }
 
   Future<void> _loadSales() async {
-    final list = await widget.repository.listSalesWithDetails();
+    final perms = await _accessService.load();
+    final list = await widget.repository.listSalesWithDetails(
+      ownUserId: perms.ownSalesFilterUserId,
+    );
     final verifs = await widget.repository.db.getAllPaymentVerifications();
     if (mounted) {
       setState(() {
+        _perms = perms;
+        if (perms.ownSalesOnly && !perms.canStockIn && !perms.canAdjustStock && !perms.canTransfer) {
+          _selectedFilter = 'sale';
+        }
         _salesList = list;
         _verifications = verifs;
         _isLoadingSales = false;
@@ -449,22 +477,24 @@ class _HistoryScreenState extends State<HistoryScreen> with SingleTickerProvider
       appBar: AppBar(
         title: Text(isAm ? 'ታሪክ እና መዝገብ' : 'History & Ledger'),
         actions: [
-          IconButton(
-            icon: _isVerifyingSms
-                ? const SizedBox(
-                    width: 18,
-                    height: 18,
-                    child: CircularProgressIndicator(strokeWidth: 2),
-                  )
-                : const Icon(Icons.verified_outlined),
-            tooltip: isAm ? 'ክፍያዎችን በኤስኤምኤስ አረጋግጥ' : 'Verify Payments via SMS',
-            onPressed: _isVerifyingSms ? null : _runManualSmsVerification,
-          ),
-          IconButton(
-            icon: const Icon(Icons.delete_sweep_outlined),
-            tooltip: isAm ? 'ታሪክ አጽዳ' : 'Clear History',
-            onPressed: _confirmClearHistory,
-          ),
+          if (_perms.isOwner)
+            IconButton(
+              icon: _isVerifyingSms
+                  ? const SizedBox(
+                      width: 18,
+                      height: 18,
+                      child: CircularProgressIndicator(strokeWidth: 2),
+                    )
+                  : const Icon(Icons.verified_outlined),
+              tooltip: isAm ? 'ክፍያዎችን በኤስኤምኤስ አረጋግጥ' : 'Verify Payments via SMS',
+              onPressed: _isVerifyingSms ? null : _runManualSmsVerification,
+            ),
+          if (_perms.isOwner)
+            IconButton(
+              icon: const Icon(Icons.delete_sweep_outlined),
+              tooltip: isAm ? 'ታሪክ አጽዳ' : 'Clear History',
+              onPressed: _confirmClearHistory,
+            ),
         ],
         bottom: TabBar(
           controller: _tabController,
@@ -676,7 +706,7 @@ class _HistoryScreenState extends State<HistoryScreen> with SingleTickerProvider
                         '$dateStr • ${s.customer?.name ?? (isAm ? "ያልታወቀ" : "Anonymous")}',
                         style: TextStyle(fontSize: 12, color: Theme.of(context).colorScheme.onSurfaceVariant),
                       ),
-                      if (s.canUndo)
+                      if (s.canUndo && _perms.canUndoOwn)
                         TextButton.icon(
                           style: TextButton.styleFrom(
                             foregroundColor: Colors.red,
@@ -704,26 +734,30 @@ class _HistoryScreenState extends State<HistoryScreen> with SingleTickerProvider
     return Column(
       children: [
         // Filter Row
-        Container(
-          padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
-          child: Row(
-            children: [
-              _buildFilterChip('all', isAm ? 'ሁሉም' : 'All'),
-              const SizedBox(width: 6),
-              _buildFilterChip('sale', isAm ? 'ሽያጭ' : 'Sales'),
-              const SizedBox(width: 6),
-              _buildFilterChip('in', isAm ? 'ገቢ' : 'Intake'),
-              const SizedBox(width: 6),
-              _buildFilterChip('adjust', isAm ? 'እርማት' : 'Adjust'),
-            ],
+        if (_perms.isOwner || _perms.canStockIn || _perms.canAdjustStock || _perms.canTransfer)
+          Container(
+            padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
+            child: Row(
+              children: [
+                _buildFilterChip('all', isAm ? 'ሁሉም' : 'All'),
+                const SizedBox(width: 6),
+                _buildFilterChip('sale', isAm ? 'ሽያጭ' : 'Sales'),
+                const SizedBox(width: 6),
+                _buildFilterChip('in', isAm ? 'ገቢ' : 'Intake'),
+                const SizedBox(width: 6),
+                _buildFilterChip('adjust', isAm ? 'እርማት' : 'Adjust'),
+              ],
+            ),
           ),
-        ),
         const Divider(height: 1),
 
         // Movements stream list
         Expanded(
           child: StreamBuilder<List<MovementWithProduct>>(
-            stream: widget.repository.watchMovements(type: _selectedFilter),
+            stream: widget.repository.watchMovements(
+              type: _selectedFilter,
+              ownUserId: _perms.ownSalesFilterUserId,
+            ),
             builder: (context, snapshot) {
               if (!snapshot.hasData) {
                 return const Center(child: CircularProgressIndicator());
@@ -753,7 +787,7 @@ class _HistoryScreenState extends State<HistoryScreen> with SingleTickerProvider
               }
 
               final mostRecent = list.first;
-              final canUndoMostRecent = mostRecent.canUndo;
+              final canUndoMostRecent = mostRecent.canUndo && _perms.canUndoOwn;
 
               return Column(
                 children: [

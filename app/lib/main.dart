@@ -16,6 +16,7 @@ import 'services/licensing/license_notifications.dart';
 import 'services/licensing/license_storage.dart';
 import 'services/payment_verification_service.dart';
 import 'services/sync_engine.dart';
+import 'services/user_access_service.dart';
 import 'ui/screens/first_run_screen.dart';
 import 'ui/screens/home_screen.dart';
 import 'ui/theme.dart';
@@ -55,6 +56,10 @@ void main() {
     authStorage: authStorage,
     repository: repository,
   );
+  final userAccessService = UserAccessService(db: db);
+  UserAccessService.instance = userAccessService;
+  userAccessService.load();
+
   final syncEngine = SyncEngine(
     db: db,
     api: apiClient,
@@ -63,6 +68,7 @@ void main() {
     licenseGate: licenseGate,
     clockService: clockService,
     licenseStorage: licenseStorage,
+    userAccessService: userAccessService,
   );
 
   // Offline local SMS payment verification service.

@@ -11,6 +11,7 @@ import '../../services/licensing/clock_service.dart';
 import '../../services/licensing/install_id_service.dart';
 import '../../services/licensing/license_gate.dart';
 import '../../services/sync_engine.dart';
+import '../../services/user_access_service.dart';
 import '../../utils/money_formatter.dart';
 import '../theme.dart';
 import '../widgets/instant_sale_sheet.dart';
@@ -40,6 +41,7 @@ class HomeScreen extends StatefulWidget {
   final LicenseGate? licenseGate;
   final ClockService? clockService;
   final InstallIdService? installIdService;
+  final UserAccessService? userAccessService;
 
   const HomeScreen({
     super.key,
@@ -52,6 +54,7 @@ class HomeScreen extends StatefulWidget {
     this.licenseGate,
     this.clockService,
     this.installIdService,
+    this.userAccessService,
   });
 
   @override
@@ -60,6 +63,9 @@ class HomeScreen extends StatefulWidget {
 
 class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
   late final BackupService _backupService;
+  late final UserAccessService _accessService;
+  bool _ownsAccessService = false;
+  UserPermissions _perms = UserPermissions.ownerDefault;
   String _shopName = 'Inventory';
   String _language = 'am';
   bool _langOmEnabled = false;
@@ -82,12 +88,32 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
   void initState() {
     super.initState();
     _backupService = BackupService(db: widget.db, repository: widget.repository);
+    if (widget.userAccessService != null) {
+      _accessService = widget.userAccessService!;
+    } else if (UserAccessService.instance != null) {
+      _accessService = UserAccessService.instance!;
+    } else {
+      _accessService = UserAccessService(db: widget.db);
+      _ownsAccessService = true;
+    }
+    _perms = _accessService.current;
+    _accessService.notifier.addListener(_onPermsChanged);
     WidgetsBinding.instance.addObserver(this);
     _loadShopInfo();
   }
 
+  void _onPermsChanged() {
+    if (mounted) {
+      setState(() => _perms = _accessService.current);
+    }
+  }
+
   @override
   void dispose() {
+    _accessService.notifier.removeListener(_onPermsChanged);
+    if (_ownsAccessService) {
+      _accessService.dispose();
+    }
     WidgetsBinding.instance.removeObserver(this);
     super.dispose();
   }
@@ -101,6 +127,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
   }
 
   Future<void> _loadShopInfo() async {
+    await _accessService.load();
     if (widget.licenseGate != null) {
       await widget.licenseGate!.reevaluate();
     }
@@ -320,18 +347,22 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
               );
             },
           ),
-          IconButton(
-            icon: const Icon(Icons.analytics_outlined),
-            tooltip: _t(en: 'Reports', am: 'ሪፖርቶች', om: 'Gabaasa'),
-            visualDensity: VisualDensity.compact,
-            onPressed: () {
-              Navigator.of(context).push(
-                MaterialPageRoute(
-                  builder: (ctx) => ReportsScreen(repository: widget.repository),
-                ),
-              );
-            },
-          ),
+          if (_perms.canViewReports)
+            IconButton(
+              icon: const Icon(Icons.analytics_outlined),
+              tooltip: _t(en: 'Reports', am: 'ሪፖርቶች', om: 'Gabaasa'),
+              visualDensity: VisualDensity.compact,
+              onPressed: () {
+                Navigator.of(context).push(
+                  MaterialPageRoute(
+                    builder: (ctx) => ReportsScreen(
+                      repository: widget.repository,
+                      userAccessService: _accessService,
+                    ),
+                  ),
+                );
+              },
+            ),
           IconButton(
             icon: const Icon(Icons.settings_outlined),
             tooltip: _t(en: 'Settings', am: 'ቅንብሮች', om: "Qindaa'ina"),
@@ -347,6 +378,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
                     db: widget.db,
                     licenseGate: widget.licenseGate,
                     installIdService: widget.installIdService,
+                    userAccessService: _accessService,
                   ),
                 ),
               );
@@ -484,7 +516,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
                   const SizedBox(height: 10),
                 ],
                 // Backup Nudge for offline-only owners
-                if (!_isOnline) ...[
+                if (_perms.isOwner && !_isOnline) ...[
                   if (_isBackupOverdue) ...[
                     Card(
                       elevation: 1,
@@ -576,8 +608,37 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
                     ),
                   ],
                 ],
+                // Role indicator banner for staff/cashier accounts
+                if (!_perms.isOwner) ...[
+                  Container(
+                    key: const Key('home_role_banner'),
+                    padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+                    decoration: BoxDecoration(
+                      color: const Color(0xFF0F766E).withValues(alpha: 0.10),
+                      borderRadius: BorderRadius.circular(10),
+                      border: Border.all(color: const Color(0xFF0F766E).withValues(alpha: 0.3)),
+                    ),
+                    child: Row(
+                      children: [
+                        const Icon(Icons.badge_outlined, size: 18, color: Color(0xFF0F766E)),
+                        const SizedBox(width: 8),
+                        Expanded(
+                          child: Text(
+                            '${_perms.userName != null && _perms.userName!.isNotEmpty ? '${_perms.userName} • ' : ''}${_perms.roleLabel(langCode: _language)}',
+                            style: const TextStyle(
+                              fontSize: 13,
+                              fontWeight: FontWeight.w600,
+                              color: Color(0xFF0F766E),
+                            ),
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                  const SizedBox(height: 10),
+                ],
                 // Dismissible Home Card: Ask about warehouse & store for existing installs
-                if (!_locationsEnabled && !_locationsPromptDismissed) ...[
+                if (_perms.canManageLocations && !_locationsEnabled && !_locationsPromptDismissed) ...[
                   Card(
                     elevation: 2,
                     shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
@@ -648,414 +709,503 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
                 ],
 
                 // Top KPI Metrics (Today's Sales & Low Stock Count)
-                Row(
-                  children: [
-                    // Today's Sales Total
-                    Expanded(
-                      child: StreamBuilder<int>(
-                        stream: widget.repository.watchTodaySalesTotalCents(),
-                        builder: (context, snapshot) {
-                          final cents = snapshot.data ?? 0;
-                          final isDark = Theme.of(context).brightness == Brightness.dark;
-                          final tokens = AppColors.successTokens(isDark);
-                          return Card(
-                            elevation: isDark ? 0 : 1,
-                            shape: RoundedRectangleBorder(
-                              borderRadius: BorderRadius.circular(12),
-                              side: BorderSide(color: isDark ? tokens.border : AppColors.outlineLight, width: 0.8),
+                if (_perms.canSell || _perms.canViewReports || _perms.canAccessProductsScreen) ...[
+                  Row(
+                    children: [
+                      // Today's Sales Total
+                      if (_perms.canSell || _perms.canViewReports)
+                        Expanded(
+                          child: StreamBuilder<int>(
+                            stream: widget.repository.watchTodaySalesTotalCents(
+                              ownUserId: _perms.ownSalesFilterUserId,
                             ),
-                            color: tokens.bg,
-                            child: InkWell(
-                              borderRadius: BorderRadius.circular(12),
-                              onTap: () {
-                                Navigator.of(context).push(
-                                  MaterialPageRoute(
-                                    builder: (ctx) => HistoryScreen(
-                                      repository: widget.repository,
-                                      onMutation: _notifyMutation,
-                                    ),
-                                  ),
-                                );
-                              },
-                              child: Padding(
-                                padding: const EdgeInsets.all(14),
-                                child: Column(
-                                  crossAxisAlignment: CrossAxisAlignment.start,
-                                  children: [
-                                    Row(
-                                      children: [
-                                        Icon(Icons.point_of_sale_rounded, size: 18, color: tokens.fg),
-                                        const SizedBox(width: 6),
-                                        Expanded(
-                                          child: Text(
-                                            _t(en: "Today's Sales", am: 'የዛሬ ሽያጭ', om: "Gurgurtaa Har'aa"),
-                                            style: TextStyle(
-                                              fontWeight: FontWeight.bold,
-                                              fontSize: 12,
-                                              color: tokens.fg,
-                                            ),
-                                            overflow: TextOverflow.ellipsis,
-                                          ),
-                                        ),
-                                        Icon(Icons.chevron_right_rounded, size: 16, color: tokens.fg.withValues(alpha: 0.6)),
-                                      ],
-                                    ),
-                                    const SizedBox(height: 8),
-                                    Text(
-                                      MoneyFormatter.formatCents(cents),
-                                      style: TextStyle(
-                                        fontWeight: FontWeight.bold,
-                                        fontSize: 18,
-                                        color: tokens.fg,
-                                      ),
-                                    ),
-                                  ],
+                            builder: (context, snapshot) {
+                              final cents = snapshot.data ?? 0;
+                              final isDark = Theme.of(context).brightness == Brightness.dark;
+                              final tokens = AppColors.successTokens(isDark);
+                              return Card(
+                                elevation: isDark ? 0 : 1,
+                                shape: RoundedRectangleBorder(
+                                  borderRadius: BorderRadius.circular(12),
+                                  side: BorderSide(color: isDark ? tokens.border : AppColors.outlineLight, width: 0.8),
                                 ),
-                              ),
-                            ),
-                          );
-                        },
-                      ),
-                    ),
-                    const SizedBox(width: 10),
-
-                    // Low Stock Count
-                    Expanded(
-                      child: StreamBuilder<int>(
-                        stream: widget.repository.watchLowStockCount(),
-                        builder: (context, snapshot) {
-                          final count = snapshot.data ?? 0;
-                          final isWarning = count > 0;
-                          final isDark = Theme.of(context).brightness == Brightness.dark;
-                          final tokens = isWarning ? AppColors.dangerTokens(isDark) : AppColors.neutralTokens(isDark);
-                          return Card(
-                            elevation: isDark ? 0 : 1,
-                            shape: RoundedRectangleBorder(
-                              borderRadius: BorderRadius.circular(12),
-                              side: BorderSide(color: isDark ? tokens.border : AppColors.outlineLight, width: 0.8),
-                            ),
-                            color: tokens.bg,
-                            child: InkWell(
-                              borderRadius: BorderRadius.circular(12),
-                              onTap: () {
-                                Navigator.of(context).push(
-                                  MaterialPageRoute(
-                                    builder: (ctx) => ProductsScreen(
-                                      repository: widget.repository,
-                                      onMutation: _notifyMutation,
-                                      initialFilterLowStock: true,
-                                    ),
-                                  ),
-                                );
-                              },
-                              child: Padding(
-                                padding: const EdgeInsets.all(14),
-                                child: Column(
-                                  crossAxisAlignment: CrossAxisAlignment.start,
-                                  children: [
-                                    Row(
-                                      children: [
-                                        Icon(
-                                          Icons.warning_amber_rounded,
-                                          size: 18,
-                                          color: tokens.fg,
-                                        ),
-                                        const SizedBox(width: 6),
-                                        Expanded(
-                                          child: Text(
-                                            _t(en: 'Low Stock', am: 'ያነሱ ዕቃዎች', om: "Meeshaalee Hir'atan"),
-                                            style: TextStyle(
-                                              fontWeight: FontWeight.bold,
-                                              fontSize: 12,
-                                              color: tokens.fg,
+                                color: tokens.bg,
+                                child: InkWell(
+                                  borderRadius: BorderRadius.circular(12),
+                                  onTap: _perms.canViewHistory
+                                      ? () {
+                                          Navigator.of(context).push(
+                                            MaterialPageRoute(
+                                              builder: (ctx) => HistoryScreen(
+                                                repository: widget.repository,
+                                                onMutation: _notifyMutation,
+                                                userAccessService: _accessService,
+                                              ),
                                             ),
-                                          ),
-                                        ),
-                                        Icon(
-                                          Icons.chevron_right,
-                                          size: 16,
-                                          color: tokens.fg.withOpacity(0.7),
-                                        ),
-                                      ],
-                                    ),
-                                    const SizedBox(height: 8),
-                                    Text(
-                                      isWarning
-                                          ? _t(en: '$count items', am: '$count ዕቃዎች', om: 'Meeshaalee $count')
-                                          : _t(en: 'No low level stocks', am: 'ዝቅተኛ ክምችት የለም', om: "Meeshaan hir'ate hin jiru"),
-                                      style: TextStyle(
-                                        fontWeight: FontWeight.bold,
-                                        fontSize: isWarning ? 18 : 13,
-                                        color: tokens.fg,
-                                      ),
-                                    ),
-                                  ],
-                                ),
-                              ),
-                            ),
-                          );
-                        },
-                      ),
-                    ),
-                  ],
-                ),
-                const SizedBox(height: 10),
-
-                // Cash in Drawer & Outstanding Dube
-                Row(
-                  children: [
-                    // Cash in Drawer
-                    Expanded(
-                      child: FutureBuilder<int>(
-                        future: widget.repository.getCashExpectedInDrawer(),
-                        builder: (context, snapshot) {
-                          final cents = snapshot.data ?? 0;
-                          final isDark = Theme.of(context).brightness == Brightness.dark;
-                          final tokens = AppColors.infoTokens(isDark);
-                          return Card(
-                            elevation: isDark ? 0 : 1,
-                            shape: RoundedRectangleBorder(
-                              borderRadius: BorderRadius.circular(12),
-                              side: BorderSide(color: isDark ? tokens.border : AppColors.outlineLight, width: 0.8),
-                            ),
-                            color: tokens.bg,
-                            child: Padding(
-                              padding: const EdgeInsets.all(12),
-                              child: Column(
-                                crossAxisAlignment: CrossAxisAlignment.start,
-                                children: [
-                                  Row(
-                                    children: [
-                                      Icon(Icons.point_of_sale, size: 16, color: tokens.fg),
-                                      const SizedBox(width: 6),
-                                      Text(
-                                        _t(en: 'Cash in Drawer', am: 'ጥሬ ገንዘብ በካዝና', om: 'Qarshii Kaazinaa'),
-                                        style: TextStyle(
-                                          fontWeight: FontWeight.bold,
-                                          fontSize: 11.5,
-                                          color: tokens.fg,
-                                        ),
-                                      ),
-                                    ],
-                                  ),
-                                  const SizedBox(height: 6),
-                                  Text(
-                                    MoneyFormatter.formatCents(cents),
-                                    style: TextStyle(
-                                      fontWeight: FontWeight.bold,
-                                      fontSize: 16,
-                                      color: tokens.fg,
-                                    ),
-                                  ),
-                                ],
-                              ),
-                            ),
-                          );
-                        },
-                      ),
-                    ),
-                    const SizedBox(width: 10),
-
-                    // Outstanding Dube
-                    Expanded(
-                      child: InkWell(
-                        borderRadius: BorderRadius.circular(12),
-                        onTap: () {
-                          Navigator.of(context).push(
-                            MaterialPageRoute(
-                              builder: (ctx) => DubeScreen(
-                                repository: widget.repository,
-                                onMutation: _notifyMutation,
-                              ),
-                            ),
-                          );
-                        },
-                        child: StreamBuilder<int>(
-                          stream: widget.repository.watchOutstandingDubeTotal(),
-                          builder: (context, snapshot) {
-                            final cents = snapshot.data ?? 0;
-                            final isDark = Theme.of(context).brightness == Brightness.dark;
-                            final tokens = AppColors.warningTokens(isDark);
-                            return Card(
-                              elevation: isDark ? 0 : 1,
-                              shape: RoundedRectangleBorder(
-                                borderRadius: BorderRadius.circular(12),
-                                side: BorderSide(color: isDark ? tokens.border : AppColors.outlineLight, width: 0.8),
-                              ),
-                              color: tokens.bg,
-                              child: Padding(
-                                padding: const EdgeInsets.all(12),
-                                child: Column(
-                                  crossAxisAlignment: CrossAxisAlignment.start,
-                                  children: [
-                                    Row(
+                                          );
+                                        }
+                                      : null,
+                                  child: Padding(
+                                    padding: const EdgeInsets.all(14),
+                                    child: Column(
+                                      crossAxisAlignment: CrossAxisAlignment.start,
                                       children: [
-                                        Icon(Icons.edit_note, size: 16, color: tokens.fg),
-                                        const SizedBox(width: 6),
+                                        Row(
+                                          children: [
+                                            Icon(Icons.point_of_sale_rounded, size: 18, color: tokens.fg),
+                                            const SizedBox(width: 6),
+                                            Expanded(
+                                              child: Text(
+                                                _perms.ownSalesOnly
+                                                    ? _t(en: 'My Sales Today', am: 'የዛሬ ሽያጬ', om: "Gurgurtaa Koo Har'aa")
+                                                    : _t(en: "Today's Sales", am: 'የዛሬ ሽያጭ', om: "Gurgurtaa Har'aa"),
+                                                style: TextStyle(
+                                                  fontWeight: FontWeight.bold,
+                                                  fontSize: 12,
+                                                  color: tokens.fg,
+                                                ),
+                                                overflow: TextOverflow.ellipsis,
+                                              ),
+                                            ),
+                                            Icon(Icons.chevron_right_rounded, size: 16, color: tokens.fg.withValues(alpha: 0.6)),
+                                          ],
+                                        ),
+                                        const SizedBox(height: 8),
                                         Text(
-                                          _t(en: 'Outstanding Dube', am: 'ጠቅላላ ዱቤ', om: 'Liqii Waliigalaa'),
+                                          MoneyFormatter.formatCents(cents),
                                           style: TextStyle(
                                             fontWeight: FontWeight.bold,
-                                            fontSize: 11.5,
+                                            fontSize: 18,
                                             color: tokens.fg,
                                           ),
                                         ),
                                       ],
                                     ),
-                                    const SizedBox(height: 6),
-                                    Text(
-                                      MoneyFormatter.formatCents(cents),
-                                      style: TextStyle(
-                                        fontWeight: FontWeight.bold,
-                                        fontSize: 16,
-                                        color: tokens.fg,
+                                  ),
+                                ),
+                              );
+                            },
+                          ),
+                        ),
+                      if ((_perms.canSell || _perms.canViewReports) && _perms.canAccessProductsScreen)
+                        const SizedBox(width: 10),
+
+                      // Low Stock Count
+                      if (_perms.canAccessProductsScreen)
+                        Expanded(
+                          child: StreamBuilder<int>(
+                            stream: widget.repository.watchLowStockCount(),
+                            builder: (context, snapshot) {
+                              final count = snapshot.data ?? 0;
+                              final isWarning = count > 0;
+                              final isDark = Theme.of(context).brightness == Brightness.dark;
+                              final tokens = isWarning ? AppColors.dangerTokens(isDark) : AppColors.neutralTokens(isDark);
+                              return Card(
+                                elevation: isDark ? 0 : 1,
+                                shape: RoundedRectangleBorder(
+                                  borderRadius: BorderRadius.circular(12),
+                                  side: BorderSide(color: isDark ? tokens.border : AppColors.outlineLight, width: 0.8),
+                                ),
+                                color: tokens.bg,
+                                child: InkWell(
+                                  borderRadius: BorderRadius.circular(12),
+                                  onTap: () {
+                                    Navigator.of(context).push(
+                                      MaterialPageRoute(
+                                        builder: (ctx) => ProductsScreen(
+                                          repository: widget.repository,
+                                          onMutation: _notifyMutation,
+                                          initialFilterLowStock: true,
+                                          userAccessService: _accessService,
+                                        ),
                                       ),
+                                    );
+                                  },
+                                  child: Padding(
+                                    padding: const EdgeInsets.all(14),
+                                    child: Column(
+                                      crossAxisAlignment: CrossAxisAlignment.start,
+                                      children: [
+                                        Row(
+                                          children: [
+                                            Icon(
+                                              Icons.warning_amber_rounded,
+                                              size: 18,
+                                              color: tokens.fg,
+                                            ),
+                                            const SizedBox(width: 6),
+                                            Expanded(
+                                              child: Text(
+                                                _t(en: 'Low Stock', am: 'ያነሱ ዕቃዎች', om: "Meeshaalee Hir'atan"),
+                                                style: TextStyle(
+                                                  fontWeight: FontWeight.bold,
+                                                  fontSize: 12,
+                                                  color: tokens.fg,
+                                                ),
+                                              ),
+                                            ),
+                                            Icon(
+                                              Icons.chevron_right,
+                                              size: 16,
+                                              color: tokens.fg.withValues(alpha: 0.7),
+                                            ),
+                                          ],
+                                        ),
+                                        const SizedBox(height: 8),
+                                        Text(
+                                          isWarning
+                                              ? _t(en: '$count items', am: '$count ዕቃዎች', om: 'Meeshaalee $count')
+                                              : _t(en: 'No low level stocks', am: 'ዝቅተኛ ክምችት የለም', om: "Meeshaan hir'ate hin jiru"),
+                                          style: TextStyle(
+                                            fontWeight: FontWeight.bold,
+                                            fontSize: isWarning ? 18 : 13,
+                                            color: tokens.fg,
+                                          ),
+                                        ),
+                                      ],
                                     ),
-                                  ],
+                                  ),
                                 ),
-                              ),
-                            );
-                          },
-                        ),
-                      ),
-                    ),
-                  ],
-                ),
-                const SizedBox(height: 16),
-
-                // Primary Big Action Button: [🛒 Sale / ሽያጭ]
-                FilledButton.icon(
-                  style: FilledButton.styleFrom(
-                    backgroundColor: Colors.deepOrange,
-                    foregroundColor: Colors.white,
-                    minimumSize: const Size.fromHeight(60),
-                    shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(14)),
-                  ),
-                  onPressed: () {
-                    Navigator.of(context).push(
-                      MaterialPageRoute(
-                        builder: (ctx) => SaleScreen(
-                          repository: widget.repository,
-                          onMutation: _notifyMutation,
-                        ),
-                      ),
-                    );
-                  },
-                  icon: const Icon(Icons.shopping_cart_checkout, size: 28),
-                  label: Text(
-                    _t(en: '🛒 New Sale', am: '🛒 አዲስ ሽያጭ ጀምር', om: '🛒 Gurgurtaa Haaraa Eegali'),
-                    style: const TextStyle(fontSize: 18, fontWeight: FontWeight.bold),
-                  ),
-                ),
-                const SizedBox(height: 12),
-
-                // Secondary Action Buttons Row: [➕ Stock In] and [📦 Products]
-                Row(
-                  children: [
-                    Expanded(
-                      child: FilledButton.tonalIcon(
-                        style: FilledButton.styleFrom(
-                          minimumSize: const Size.fromHeight(54),
-                          shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
-                        ),
-                        onPressed: () {
-                          Navigator.of(context).push(
-                            MaterialPageRoute(
-                              builder: (ctx) => StockInScreen(
-                                repository: widget.repository,
-                                onMutation: _notifyMutation,
-                              ),
-                            ),
-                          );
-                        },
-                        icon: const Icon(Icons.add_box_outlined, size: 22, color: Color(0xFF0F766E)),
-                        label: Text(
-                          _t(en: '➕ Stock In', am: '➕ ገቢ ዕቃ', om: '➕ Galii Meeshaa'),
-                          style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 15),
-                        ),
-                      ),
-                    ),
-                    const SizedBox(width: 10),
-                    Expanded(
-                      child: FilledButton.tonalIcon(
-                        style: FilledButton.styleFrom(
-                          minimumSize: const Size.fromHeight(54),
-                          shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
-                        ),
-                        onPressed: () {
-                          Navigator.of(context).push(
-                            MaterialPageRoute(
-                              builder: (ctx) => ProductsScreen(
-                                repository: widget.repository,
-                                onMutation: _notifyMutation,
-                              ),
-                            ),
-                          );
-                        },
-                        icon: const Icon(Icons.inventory_2_outlined, size: 22),
-                        label: Text(
-                          _t(en: '📦 Products', am: '📦 ዕቃዎች', om: '📦 Meeshaalee'),
-                          style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 15),
-                        ),
-                      ),
-                    ),
-                  ],
-                ),
-                const SizedBox(height: 10),
-
-                if (_locationsEnabled) ...[
-                  Row(
-                    children: [
-                      Expanded(
-                        child: FilledButton.tonalIcon(
-                          style: FilledButton.styleFrom(
-                            minimumSize: const Size.fromHeight(48),
-                            shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
-                          ),
-                          onPressed: () {
-                            Navigator.of(context).push(
-                              MaterialPageRoute(
-                                builder: (ctx) => TransferScreen(
-                                  repository: widget.repository,
-                                  onMutation: _notifyMutation,
-                                ),
-                              ),
-                            );
-                          },
-                          icon: const Icon(Icons.local_shipping_outlined, size: 20, color: Color(0xFF0F766E)),
-                          label: Text(
-                            _t(en: '🚚 Stock Transfer', am: '🚚 የዕቃ ዝውውር', om: '🚚 Dabarsa Meeshaa'),
-                            style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 13.5),
+                              );
+                            },
                           ),
                         ),
-                      ),
-                      const SizedBox(width: 10),
-                      Expanded(
-                        child: OutlinedButton.icon(
-                          style: OutlinedButton.styleFrom(
-                            minimumSize: const Size.fromHeight(48),
-                            shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
-                          ),
-                          onPressed: () {
-                            Navigator.of(context).push(
-                              MaterialPageRoute(
-                                builder: (ctx) => AdjustScreen(
-                                  repository: widget.repository,
-                                  onMutation: _notifyMutation,
-                                ),
-                              ),
-                            );
-                          },
-                          icon: const Icon(Icons.tune, size: 18),
-                          label: Text(
-                            _t(en: '🔧 Adjust', am: '🔧 ስቶክ ማስተካከል', om: '🔧 Sirreessuu'),
-                            style: const TextStyle(fontWeight: FontWeight.w600, fontSize: 13.5),
-                          ),
-                        ),
-                      ),
                     ],
                   ),
                   const SizedBox(height: 10),
+                ],
+
+                // Cash in Drawer & Outstanding Dube
+                if (_perms.isOwner || _perms.canViewAllReports || _perms.canViewDube) ...[
+                  Row(
+                    children: [
+                      // Cash in Drawer
+                      if (_perms.isOwner || _perms.canViewAllReports)
+                        Expanded(
+                          child: FutureBuilder<int>(
+                            future: widget.repository.getCashExpectedInDrawer(),
+                            builder: (context, snapshot) {
+                              final cents = snapshot.data ?? 0;
+                              final isDark = Theme.of(context).brightness == Brightness.dark;
+                              final tokens = AppColors.infoTokens(isDark);
+                              return Card(
+                                elevation: isDark ? 0 : 1,
+                                shape: RoundedRectangleBorder(
+                                  borderRadius: BorderRadius.circular(12),
+                                  side: BorderSide(color: isDark ? tokens.border : AppColors.outlineLight, width: 0.8),
+                                ),
+                                color: tokens.bg,
+                                child: Padding(
+                                  padding: const EdgeInsets.all(12),
+                                  child: Column(
+                                    crossAxisAlignment: CrossAxisAlignment.start,
+                                    children: [
+                                      Row(
+                                        children: [
+                                          Icon(Icons.point_of_sale, size: 16, color: tokens.fg),
+                                          const SizedBox(width: 6),
+                                          Text(
+                                            _t(en: 'Cash in Drawer', am: 'ጥሬ ገንዘብ በካዝና', om: 'Qarshii Kaazinaa'),
+                                            style: TextStyle(
+                                              fontWeight: FontWeight.bold,
+                                              fontSize: 11.5,
+                                              color: tokens.fg,
+                                            ),
+                                          ),
+                                        ],
+                                      ),
+                                      const SizedBox(height: 6),
+                                      Text(
+                                        MoneyFormatter.formatCents(cents),
+                                        style: TextStyle(
+                                          fontWeight: FontWeight.bold,
+                                          fontSize: 16,
+                                          color: tokens.fg,
+                                        ),
+                                      ),
+                                    ],
+                                  ),
+                                ),
+                              );
+                            },
+                          ),
+                        ),
+                      if ((_perms.isOwner || _perms.canViewAllReports) && _perms.canViewDube)
+                        const SizedBox(width: 10),
+
+                      // Outstanding Dube
+                      if (_perms.canViewDube)
+                        Expanded(
+                          child: InkWell(
+                            borderRadius: BorderRadius.circular(12),
+                            onTap: () {
+                              Navigator.of(context).push(
+                                MaterialPageRoute(
+                                  builder: (ctx) => DubeScreen(
+                                    repository: widget.repository,
+                                    onMutation: _notifyMutation,
+                                  ),
+                                ),
+                              );
+                            },
+                            child: StreamBuilder<int>(
+                              stream: widget.repository.watchOutstandingDubeTotal(),
+                              builder: (context, snapshot) {
+                                final cents = snapshot.data ?? 0;
+                                final isDark = Theme.of(context).brightness == Brightness.dark;
+                                final tokens = AppColors.warningTokens(isDark);
+                                return Card(
+                                  elevation: isDark ? 0 : 1,
+                                  shape: RoundedRectangleBorder(
+                                    borderRadius: BorderRadius.circular(12),
+                                    side: BorderSide(color: isDark ? tokens.border : AppColors.outlineLight, width: 0.8),
+                                  ),
+                                  color: tokens.bg,
+                                  child: Padding(
+                                    padding: const EdgeInsets.all(12),
+                                    child: Column(
+                                      crossAxisAlignment: CrossAxisAlignment.start,
+                                      children: [
+                                        Row(
+                                          children: [
+                                            Icon(Icons.edit_note, size: 16, color: tokens.fg),
+                                            const SizedBox(width: 6),
+                                            Text(
+                                              _t(en: 'Outstanding Dube', am: 'ጠቅላላ ዱቤ', om: 'Liqii Waliigalaa'),
+                                              style: TextStyle(
+                                                fontWeight: FontWeight.bold,
+                                                fontSize: 11.5,
+                                                color: tokens.fg,
+                                              ),
+                                            ),
+                                          ],
+                                        ),
+                                        const SizedBox(height: 6),
+                                        Text(
+                                          MoneyFormatter.formatCents(cents),
+                                          style: TextStyle(
+                                            fontWeight: FontWeight.bold,
+                                            fontSize: 16,
+                                            color: tokens.fg,
+                                          ),
+                                        ),
+                                      ],
+                                    ),
+                                  ),
+                                );
+                              },
+                            ),
+                          ),
+                        ),
+                    ],
+                  ),
+                  const SizedBox(height: 16),
+                ],
+
+                // Primary Big Action Button: [🛒 Sale / ሽያጭ]
+                if (_perms.canSell) ...[
+                  FilledButton.icon(
+                    style: FilledButton.styleFrom(
+                      backgroundColor: Colors.deepOrange,
+                      foregroundColor: Colors.white,
+                      minimumSize: const Size.fromHeight(60),
+                      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(14)),
+                    ),
+                    onPressed: () {
+                      Navigator.of(context).push(
+                        MaterialPageRoute(
+                          builder: (ctx) => SaleScreen(
+                            repository: widget.repository,
+                            onMutation: _notifyMutation,
+                          ),
+                        ),
+                      );
+                    },
+                    icon: const Icon(Icons.shopping_cart_checkout, size: 28),
+                    label: Text(
+                      _t(en: '🛒 New Sale', am: '🛒 አዲስ ሽያጭ ጀምር', om: '🛒 Gurgurtaa Haaraa Eegali'),
+                      style: const TextStyle(fontSize: 18, fontWeight: FontWeight.bold),
+                    ),
+                  ),
+                  const SizedBox(height: 12),
+                ],
+
+                // Secondary Action Buttons Row: [➕ Stock In] and [📦 Products]
+                if (_perms.canStockIn || _perms.canAccessProductsScreen) ...[
+                  Row(
+                    children: [
+                      if (_perms.canStockIn)
+                        Expanded(
+                          child: FilledButton.tonalIcon(
+                            style: FilledButton.styleFrom(
+                              minimumSize: const Size.fromHeight(54),
+                              shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
+                            ),
+                            onPressed: () {
+                              Navigator.of(context).push(
+                                MaterialPageRoute(
+                                  builder: (ctx) => StockInScreen(
+                                    repository: widget.repository,
+                                    onMutation: _notifyMutation,
+                                  ),
+                                ),
+                              );
+                            },
+                            icon: const Icon(Icons.add_box_outlined, size: 22, color: Color(0xFF0F766E)),
+                            label: Text(
+                              _t(en: '➕ Stock In', am: '➕ ገቢ ዕቃ', om: '➕ Galii Meeshaa'),
+                              style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 15),
+                            ),
+                          ),
+                        ),
+                      if (_perms.canStockIn && _perms.canAccessProductsScreen)
+                        const SizedBox(width: 10),
+                      if (_perms.canAccessProductsScreen)
+                        Expanded(
+                          child: FilledButton.tonalIcon(
+                            style: FilledButton.styleFrom(
+                              minimumSize: const Size.fromHeight(54),
+                              shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
+                            ),
+                            onPressed: () {
+                              Navigator.of(context).push(
+                                MaterialPageRoute(
+                                  builder: (ctx) => ProductsScreen(
+                                    repository: widget.repository,
+                                    onMutation: _notifyMutation,
+                                    userAccessService: _accessService,
+                                  ),
+                                ),
+                              );
+                            },
+                            icon: const Icon(Icons.inventory_2_outlined, size: 22),
+                            label: Text(
+                              _t(en: '📦 Products', am: '📦 ዕቃዎች', om: '📦 Meeshaalee'),
+                              style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 15),
+                            ),
+                          ),
+                        ),
+                    ],
+                  ),
+                  const SizedBox(height: 10),
+                ],
+
+                if (_locationsEnabled && (_perms.canTransfer || _perms.canAdjustStock)) ...[
+                  Row(
+                    children: [
+                      if (_perms.canTransfer)
+                        Expanded(
+                          child: FilledButton.tonalIcon(
+                            style: FilledButton.styleFrom(
+                              minimumSize: const Size.fromHeight(48),
+                              shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
+                            ),
+                            onPressed: () {
+                              Navigator.of(context).push(
+                                MaterialPageRoute(
+                                  builder: (ctx) => TransferScreen(
+                                    repository: widget.repository,
+                                    onMutation: _notifyMutation,
+                                  ),
+                                ),
+                              );
+                            },
+                            icon: const Icon(Icons.local_shipping_outlined, size: 20, color: Color(0xFF0F766E)),
+                            label: Text(
+                              _t(en: '🚚 Stock Transfer', am: '🚚 የዕቃ ዝውውር', om: '🚚 Dabarsa Meeshaa'),
+                              style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 13.5),
+                            ),
+                          ),
+                        ),
+                      if (_perms.canTransfer && _perms.canAdjustStock)
+                        const SizedBox(width: 10),
+                      if (_perms.canAdjustStock)
+                        Expanded(
+                          child: OutlinedButton.icon(
+                            style: OutlinedButton.styleFrom(
+                              minimumSize: const Size.fromHeight(48),
+                              shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
+                            ),
+                            onPressed: () {
+                              Navigator.of(context).push(
+                                MaterialPageRoute(
+                                  builder: (ctx) => AdjustScreen(
+                                    repository: widget.repository,
+                                    onMutation: _notifyMutation,
+                                  ),
+                                ),
+                              );
+                            },
+                            icon: const Icon(Icons.tune, size: 18),
+                            label: Text(
+                              _t(en: '🔧 Adjust', am: '🔧 ስቶክ ማስተካከል', om: '🔧 Sirreessuu'),
+                              style: const TextStyle(fontWeight: FontWeight.w600, fontSize: 13.5),
+                            ),
+                          ),
+                        ),
+                    ],
+                  ),
+                  const SizedBox(height: 10),
+                ] else if (!_locationsEnabled && (_perms.canAdjustStock || _perms.canViewHistory)) ...[
+                  Row(
+                    children: [
+                      if (_perms.canAdjustStock)
+                        Expanded(
+                          child: OutlinedButton.icon(
+                            style: OutlinedButton.styleFrom(
+                              minimumSize: const Size.fromHeight(48),
+                              shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
+                            ),
+                            onPressed: () {
+                              Navigator.of(context).push(
+                                MaterialPageRoute(
+                                  builder: (ctx) => AdjustScreen(
+                                    repository: widget.repository,
+                                    onMutation: _notifyMutation,
+                                  ),
+                                ),
+                              );
+                            },
+                            icon: const Icon(Icons.tune, size: 18),
+                            label: Text(
+                              _t(en: '🔧 Adjust', am: '🔧 ስቶክ ማስተካከል', om: '🔧 Sirreessuu'),
+                              style: const TextStyle(fontWeight: FontWeight.w600, fontSize: 13.5),
+                            ),
+                          ),
+                        ),
+                      if (_perms.canAdjustStock && _perms.canViewHistory)
+                        const SizedBox(width: 10),
+                      if (_perms.canViewHistory)
+                        Expanded(
+                          child: OutlinedButton.icon(
+                            style: OutlinedButton.styleFrom(
+                              minimumSize: const Size.fromHeight(48),
+                              shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
+                            ),
+                            onPressed: () {
+                              Navigator.of(context).push(
+                                MaterialPageRoute(
+                                  builder: (ctx) => HistoryScreen(
+                                    repository: widget.repository,
+                                    onMutation: _notifyMutation,
+                                    userAccessService: _accessService,
+                                  ),
+                                ),
+                              );
+                            },
+                            icon: const Icon(Icons.history, size: 18),
+                            label: Text(
+                              _t(en: '📜 History & Undo', am: '📜 የእንቅስቃሴ ታሪክ', om: '📜 Seenaa Sochii'),
+                              style: const TextStyle(fontWeight: FontWeight.w600, fontSize: 13.5),
+                            ),
+                          ),
+                        ),
+                    ],
+                  ),
+                  const SizedBox(height: 10),
+                ],
+
+                if (_locationsEnabled && _perms.canViewHistory) ...[
                   OutlinedButton.icon(
                     style: OutlinedButton.styleFrom(
                       minimumSize: const Size.fromHeight(48),
@@ -1067,6 +1217,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
                           builder: (ctx) => HistoryScreen(
                             repository: widget.repository,
                             onMutation: _notifyMutation,
+                            userAccessService: _accessService,
                           ),
                         ),
                       );
@@ -1077,143 +1228,104 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
                       style: const TextStyle(fontWeight: FontWeight.w600, fontSize: 13.5),
                     ),
                   ),
-                ] else ...[
-                  // Tertiary Buttons: [🔧 Adjust Stock] & [📜 History & Undo]
-                  Row(
-                    children: [
-                      Expanded(
-                        child: OutlinedButton.icon(
-                          style: OutlinedButton.styleFrom(
-                            minimumSize: const Size.fromHeight(48),
-                            shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
-                          ),
-                          onPressed: () {
-                            Navigator.of(context).push(
-                              MaterialPageRoute(
-                                builder: (ctx) => AdjustScreen(
-                                  repository: widget.repository,
-                                  onMutation: _notifyMutation,
-                                ),
-                              ),
-                            );
-                          },
-                          icon: const Icon(Icons.tune, size: 18),
-                          label: Text(
-                            _t(en: '🔧 Adjust', am: '🔧 ስቶክ ማስተካከል', om: '🔧 Sirreessuu'),
-                            style: const TextStyle(fontWeight: FontWeight.w600, fontSize: 13.5),
-                          ),
+                  const SizedBox(height: 10),
+                ],
+
+                // Instant Sale Button (Fast sale by price only)
+                if (_perms.canSell) ...[
+                  Builder(builder: (ctx) {
+                    final isDark = Theme.of(ctx).brightness == Brightness.dark;
+                    return FilledButton.icon(
+                      style: FilledButton.styleFrom(
+                        backgroundColor: isDark ? const Color(0xFFD97706) : Colors.amber.shade800,
+                        foregroundColor: Colors.white,
+                        minimumSize: const Size.fromHeight(50),
+                        shape: RoundedRectangleBorder(
+                          borderRadius: BorderRadius.circular(12),
                         ),
+                        elevation: 1,
                       ),
-                      const SizedBox(width: 10),
-                      Expanded(
-                        child: OutlinedButton.icon(
-                          style: OutlinedButton.styleFrom(
-                            minimumSize: const Size.fromHeight(48),
-                            shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
-                          ),
-                          onPressed: () {
-                            Navigator.of(context).push(
-                              MaterialPageRoute(
-                                builder: (ctx) => HistoryScreen(
-                                  repository: widget.repository,
-                                  onMutation: _notifyMutation,
-                                ),
-                              ),
-                            );
-                          },
-                          icon: const Icon(Icons.history, size: 18),
-                          label: Text(
-                            _t(en: '📜 History & Undo', am: '📜 የእንቅስቃሴ ታሪክ', om: '📜 Seenaa Sochii'),
-                            style: const TextStyle(fontWeight: FontWeight.w600, fontSize: 13.5),
+                      onPressed: () {
+                        showInstantSaleSheet(
+                          context,
+                          repository: widget.repository,
+                          onComplete: _notifyMutation,
+                        );
+                      },
+                      icon: const Icon(Icons.bolt_rounded, size: 24),
+                      label: Text(
+                        _t(en: '⚡ Instant Sale', am: '⚡ ቅጽበታዊ ሽያጭ', om: '⚡ Gurgurtaa Saffisaa'),
+                        style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 15),
+                      ),
+                    );
+                  }),
+                  const SizedBox(height: 10),
+                ],
+
+                // Extra Income & Expense Button
+                if (_perms.canManageCashFlow) ...[
+                  FilledButton.tonalIcon(
+                    style: FilledButton.styleFrom(
+                      minimumSize: const Size.fromHeight(48),
+                      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
+                    ),
+                    onPressed: () {
+                      Navigator.of(context).push(
+                        MaterialPageRoute(
+                          builder: (ctx) => IncomeExpenseScreen(
+                            repository: widget.repository,
+                            onMutation: _notifyMutation,
                           ),
                         ),
+                      );
+                    },
+                    icon: const Icon(Icons.account_balance_wallet_outlined, size: 20),
+                    label: Text(
+                      _t(en: '💸 Income & Expense', am: '💸 ገቢ እና ወጪ (ተጨማሪ)', om: '💸 Galii fi Baasii'),
+                      style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 14),
+                    ),
+                  ),
+                  const SizedBox(height: 20),
+                ] else
+                  const SizedBox(height: 10),
+
+                // Recent Transactions Header
+                if (_perms.canViewHistory) ...[
+                  Row(
+                    mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                    children: [
+                      Text(
+                        _perms.ownSalesOnly
+                            ? _t(en: 'My Recent Sales', am: 'የቅርብ ጊዜ ሽያጮቼ', om: 'Gurgurtaa Koo Dhihoo')
+                            : _t(en: 'Recent Transactions', am: 'የቅርብ ጊዜ እንቅስቃሴዎች', om: 'Sochiilee Dhihoo'),
+                        style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 15),
+                      ),
+                      TextButton(
+                        onPressed: () {
+                          Navigator.of(context).push(
+                            MaterialPageRoute(
+                              builder: (ctx) => HistoryScreen(
+                                repository: widget.repository,
+                                onMutation: _notifyMutation,
+                                userAccessService: _accessService,
+                              ),
+                            ),
+                          );
+                        },
+                        child: Text(_t(en: 'View All', am: 'ሁሉንም እይ', om: 'Hunda Ilaali')),
                       ),
                     ],
                   ),
-                ],
-                const SizedBox(height: 10),
+                  const SizedBox(height: 6),
 
-                // Instant Sale Button (Fast sale by price only)
-                Builder(builder: (ctx) {
-                  final isDark = Theme.of(ctx).brightness == Brightness.dark;
-                  return FilledButton.icon(
-                    style: FilledButton.styleFrom(
-                      backgroundColor: isDark ? const Color(0xFFD97706) : Colors.amber.shade800,
-                      foregroundColor: Colors.white,
-                      minimumSize: const Size.fromHeight(50),
-                      shape: RoundedRectangleBorder(
-                        borderRadius: BorderRadius.circular(12),
-                      ),
-                      elevation: 1,
+                  // Recent movements list preview
+                  StreamBuilder<List<MovementWithProduct>>(
+                    stream: widget.repository.watchMovements(
+                      type: (_perms.ownSalesOnly && !_perms.canStockIn && !_perms.canAdjustStock && !_perms.canTransfer)
+                          ? 'sale'
+                          : null,
+                      ownUserId: _perms.ownSalesFilterUserId,
                     ),
-                    onPressed: () {
-                      showInstantSaleSheet(
-                        context,
-                        repository: widget.repository,
-                        onComplete: _notifyMutation,
-                      );
-                    },
-                    icon: const Icon(Icons.bolt_rounded, size: 24),
-                    label: Text(
-                      _t(en: '⚡ Instant Sale', am: '⚡ ቅጽበታዊ ሽያጭ', om: '⚡ Gurgurtaa Saffisaa'),
-                      style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 15),
-                    ),
-                  );
-                }),
-                const SizedBox(height: 10),
-
-                // Extra Income & Expense Button
-                FilledButton.tonalIcon(
-                  style: FilledButton.styleFrom(
-                    minimumSize: const Size.fromHeight(48),
-                    shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
-                  ),
-                  onPressed: () {
-                    Navigator.of(context).push(
-                      MaterialPageRoute(
-                        builder: (ctx) => IncomeExpenseScreen(
-                          repository: widget.repository,
-                          onMutation: _notifyMutation,
-                        ),
-                      ),
-                    );
-                  },
-                  icon: const Icon(Icons.account_balance_wallet_outlined, size: 20),
-                  label: Text(
-                    _t(en: '💸 Income & Expense', am: '💸 ገቢ እና ወጪ (ተጨማሪ)', om: '💸 Galii fi Baasii'),
-                    style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 14),
-                  ),
-                ),
-                const SizedBox(height: 20),
-
-                // Recent Transactions Header
-                Row(
-                  mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                  children: [
-                    Text(
-                      _t(en: 'Recent Transactions', am: 'የቅርብ ጊዜ እንቅስቃሴዎች', om: 'Sochiilee Dhihoo'),
-                      style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 15),
-                    ),
-                    TextButton(
-                      onPressed: () {
-                        Navigator.of(context).push(
-                          MaterialPageRoute(
-                            builder: (ctx) => HistoryScreen(
-                              repository: widget.repository,
-                              onMutation: _notifyMutation,
-                            ),
-                          ),
-                        );
-                      },
-                      child: Text(_t(en: 'View All', am: 'ሁሉንም እይ', om: 'Hunda Ilaali')),
-                    ),
-                  ],
-                ),
-                const SizedBox(height: 6),
-
-                // Recent movements list preview
-                StreamBuilder<List<MovementWithProduct>>(
-                  stream: widget.repository.watchMovements(),
                   builder: (context, snapshot) {
                     final items = (snapshot.data ?? []).take(5).toList();
                     if (items.isEmpty) {
@@ -1282,6 +1394,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
                     );
                   },
                 ),
+                ],
               ],
             ),
           ),

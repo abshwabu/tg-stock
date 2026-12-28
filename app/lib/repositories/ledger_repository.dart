@@ -961,6 +961,7 @@ class LedgerRepository {
     }
 
     // 2. Ingest movements within a single atomic database transaction
+    final ownerId = await db.getCurrentLocalOwnerId();
     final movements = <Movement>[];
     await db.transaction(() async {
       for (final item in items) {
@@ -975,6 +976,7 @@ class LedgerRepository {
           note: note ?? 'Sale',
           locationId: targetLocId,
         );
+        await db.setRecordOwner('movement', mov.id, ownerId);
         movements.add(mov);
 
         if (item.product.kind == 'consumable') {
@@ -1453,11 +1455,54 @@ class LedgerRepository {
     return sum;
   }
 
+  static const String _ownMovementSqlClause = '''
+    AND (
+      EXISTS (
+        SELECT 1 FROM record_owners ro
+        WHERE ro.entity = 'movement' AND ro.entity_id = m.id
+          AND (ro.user_id = ? OR ro.user_id = 'local')
+      )
+      OR (
+        m.sale_id IS NOT NULL AND EXISTS (
+          SELECT 1 FROM record_owners ros
+          WHERE ros.entity = 'sale' AND ros.entity_id = m.sale_id
+            AND (ros.user_id = ? OR ros.user_id = 'local')
+        )
+      )
+      OR (
+        NOT EXISTS (SELECT 1 FROM record_owners ro2 WHERE ro2.entity = 'movement' AND ro2.entity_id = m.id)
+        AND (m.sale_id IS NULL OR NOT EXISTS (SELECT 1 FROM record_owners ro3 WHERE ro3.entity = 'sale' AND ro3.entity_id = m.sale_id))
+        AND s.id IS NOT NULL
+      )
+    )
+  ''';
+
+  Future<Map<String, String>> _loadOwnerMap(String entity) async {
+    final rows = await db.customSelect(
+      'SELECT entity_id, user_id FROM record_owners WHERE entity = ?;',
+      variables: [Variable.withString(entity)],
+    ).get();
+    return {
+      for (final r in rows) r.read<String>('entity_id'): r.read<String>('user_id'),
+    };
+  }
+
+  bool _isOwnedBy(String? recordedOwner, String ownUserId) {
+    if (recordedOwner == null || recordedOwner.isEmpty) return true;
+    return recordedOwner == ownUserId || recordedOwner == 'local';
+  }
+
   /// Calculates total sales in ETB cents for today (midnight local time to now),
   /// strictly excluding any sales that have been voided/undone.
-  Future<int> todaySalesTotalCents() async {
+  Future<int> todaySalesTotalCents({String? ownUserId}) async {
     final now = DateTime.now();
     final startOfDayMs = DateTime(now.year, now.month, now.day).toUtc().millisecondsSinceEpoch;
+    final ownerClause = ownUserId != null ? _ownMovementSqlClause : '';
+    final vars = <Variable<Object>>[Variable.withInt(startOfDayMs)];
+    if (ownUserId != null) {
+      vars.add(Variable.withString(ownUserId));
+      vars.add(Variable.withString(ownUserId));
+    }
 
     final row = await db.customSelect(
       '''
@@ -1468,22 +1513,23 @@ class LedgerRepository {
       WHERE m.type = 'sale'
         AND (s.id IS NULL OR s.voided_at_ms IS NULL)
         AND m.created_at_ms >= ?
+        $ownerClause
       ''',
-      variables: [Variable.withInt(startOfDayMs)],
+      variables: vars,
       readsFrom: {db.movements, db.sales},
     ).getSingle();
 
     return (row.data['total_cents'] as num?)?.toInt() ?? 0;
   }
 
-  Stream<int> watchTodaySalesTotalCents() {
+  Stream<int> watchTodaySalesTotalCents({String? ownUserId}) {
     return db
         .customSelect(
           'SELECT 1',
           readsFrom: {db.movements, db.sales},
         )
         .watch()
-        .asyncMap((_) => todaySalesTotalCents());
+        .asyncMap((_) => todaySalesTotalCents(ownUserId: ownUserId));
   }
 
   /// Count of active products where stock is at or below their low stock threshold.
@@ -1514,6 +1560,7 @@ class LedgerRepository {
     DateTime? from,
     DateTime? to,
     int limit = 100,
+    String? ownUserId,
   }) async {
     var q = db.select(db.movements);
 
@@ -1532,19 +1579,33 @@ class LedgerRepository {
 
     final rows = await (q
           ..orderBy([(m) => OrderingTerm(expression: m.createdAtMs, mode: OrderingMode.desc)])
-          ..limit(limit))
+          ..limit(ownUserId != null ? limit * 3 : limit))
         .get();
+
+    Map<String, String>? movOwners;
+    Map<String, String>? saleOwners;
+    if (ownUserId != null) {
+      movOwners = await _loadOwnerMap('movement');
+      saleOwners = await _loadOwnerMap('sale');
+    }
 
     final result = <MovementWithProduct>[];
     for (final m in rows) {
+      if (ownUserId != null) {
+        final owner = movOwners![m.id] ?? (m.saleId != null ? saleOwners![m.saleId!] : null);
+        if (!_isOwnedBy(owner, ownUserId)) continue;
+      }
       final prod = await getProduct(m.productId);
       result.add(MovementWithProduct(movement: m, product: prod));
+      if (result.length >= limit) break;
     }
     return result;
   }
 
-  Stream<List<MovementWithProduct>> watchMovements({String? type}) {
-    return db.select(db.movements).watch().asyncMap((_) => listMovements(type: type));
+  Stream<List<MovementWithProduct>> watchMovements({String? type, String? ownUserId}) {
+    return db.select(db.movements).watch().asyncMap(
+          (_) => listMovements(type: type, ownUserId: ownUserId),
+        );
   }
 
   // ==========================================
@@ -2013,8 +2074,14 @@ class LedgerRepository {
   // ==========================================
 
   /// Computes revenue, sales count, top 5 products, and estimated profit via SQL aggregates.
-  Future<SalesReportData> getSalesReport({required int fromMs, required int toMs, String? locationId}) async {
+  Future<SalesReportData> getSalesReport({
+    required int fromMs,
+    required int toMs,
+    String? locationId,
+    String? ownUserId,
+  }) async {
     final locClause = locationId != null ? 'AND m.location_id = ?' : '';
+    final ownerClause = ownUserId != null ? _ownMovementSqlClause : '';
     final sql = '''
       SELECT 
         m.product_id,
@@ -2031,13 +2098,17 @@ class LedgerRepository {
       LEFT JOIN sales s ON m.sale_id = s.id
       WHERE m.type = 'sale'
         AND (s.id IS NULL OR s.voided_at_ms IS NULL)
-        AND m.created_at_ms >= ? AND m.created_at_ms <= ? $locClause
+        AND m.created_at_ms >= ? AND m.created_at_ms <= ? $locClause $ownerClause
       GROUP BY m.product_id, p.name, p.unit, p.kind, p.cost_price_cents
     ''';
 
     final vars = <Variable<Object>>[Variable.withInt(fromMs), Variable.withInt(toMs)];
     if (locationId != null) {
       vars.add(Variable.withString(locationId));
+    }
+    if (ownUserId != null) {
+      vars.add(Variable.withString(ownUserId));
+      vars.add(Variable.withString(ownUserId));
     }
 
     final rows = await db.customSelect(
@@ -2099,7 +2170,7 @@ class LedgerRepository {
       LEFT JOIN sales s ON m.sale_id = s.id
       WHERE m.type = 'consume'
         AND (s.id IS NULL OR s.voided_at_ms IS NULL)
-        AND m.created_at_ms >= ? AND m.created_at_ms <= ? $locClause
+        AND m.created_at_ms >= ? AND m.created_at_ms <= ? $locClause $ownerClause
       GROUP BY m.product_id, p.cost_price_cents
     ''';
     final consumeRows = await db.customSelect(
@@ -2332,8 +2403,14 @@ class LedgerRepository {
   }
 
   /// Returns sales breakdown grouped by item kind: stockable, service, consumable.
-  Future<Map<String, SalesByKindData>> getSalesByKind({required int fromMs, required int toMs, String? locationId}) async {
+  Future<Map<String, SalesByKindData>> getSalesByKind({
+    required int fromMs,
+    required int toMs,
+    String? locationId,
+    String? ownUserId,
+  }) async {
     final locClause = locationId != null ? 'AND m.location_id = ?' : '';
+    final ownerClause = ownUserId != null ? _ownMovementSqlClause : '';
     final sql = '''
       SELECT 
         COALESCE(p.kind, 'stockable') AS kind,
@@ -2345,13 +2422,17 @@ class LedgerRepository {
       LEFT JOIN sales s ON m.sale_id = s.id
       WHERE m.type = 'sale'
         AND (s.id IS NULL OR s.voided_at_ms IS NULL)
-        AND m.created_at_ms >= ? AND m.created_at_ms <= ? $locClause
+        AND m.created_at_ms >= ? AND m.created_at_ms <= ? $locClause $ownerClause
       GROUP BY COALESCE(p.kind, 'stockable')
     ''';
 
     final vars = <Variable<Object>>[Variable.withInt(fromMs), Variable.withInt(toMs)];
     if (locationId != null) {
       vars.add(Variable.withString(locationId));
+    }
+    if (ownUserId != null) {
+      vars.add(Variable.withString(ownUserId));
+      vars.add(Variable.withString(ownUserId));
     }
 
     final rows = await db.customSelect(
@@ -2824,6 +2905,8 @@ class LedgerRepository {
         legacy: false,
         createdAtMs: nowMs,
       );
+      final ownerId = await db.getCurrentLocalOwnerId();
+      await db.setRecordOwner('sale', sale.id, ownerId);
 
       // B. Record movements referencing sale.id
       for (final item in items) {
@@ -2840,12 +2923,13 @@ class LedgerRepository {
           saleId: sale.id,
           createdAtMs: nowMs,
         );
+        await db.setRecordOwner('movement', saleMov.id, ownerId);
 
         if (item.product.kind == 'consumable') {
           final mats = await getProductMaterials(item.product.id);
           for (final mat in mats) {
             final consumedQty = ((mat.qtyMilli * item.qtyMilli) / 1000.0).round();
-            await db.recordMovement(
+            final consumeMov = await db.recordMovement(
               productId: mat.materialProductId,
               type: 'consume',
               qtyMilli: -consumedQty.abs(),
@@ -2857,13 +2941,14 @@ class LedgerRepository {
               saleId: sale.id,
               createdAtMs: nowMs,
             );
+            await db.setRecordOwner('movement', consumeMov.id, ownerId);
           }
         }
       }
 
       // C. Record payment(s)
       if (!isDube) {
-        await db.recordPayment(
+        final pay = await db.recordPayment(
           saleId: sale.id,
           customerId: customerId,
           locationId: targetLocId,
@@ -2873,8 +2958,9 @@ class LedgerRepository {
           reference: reference,
           receivedAtMs: nowMs,
         );
+        await db.setRecordOwner('payment', pay.id, ownerId);
       } else if (upfrontPaid > 0) {
-        await db.recordPayment(
+        final pay = await db.recordPayment(
           saleId: sale.id,
           customerId: customerId,
           locationId: targetLocId,
@@ -2884,6 +2970,7 @@ class LedgerRepository {
           reference: reference,
           receivedAtMs: nowMs,
         );
+        await db.setRecordOwner('payment', pay.id, ownerId);
       }
 
       await clockService?.advanceFromMovementTimestamp(DateTime.now());
@@ -3414,14 +3501,23 @@ class LedgerRepository {
   // DASHBOARD & REPORTS METRICS
   // ==========================================
 
-  Future<Map<String, int>> getReceivedTodayByMethod() async {
+  Future<Map<String, int>> getReceivedTodayByMethod({String? ownUserId}) async {
     final now = DateTime.now();
     final startTodayMs = DateTime(now.year, now.month, now.day).toUtc().millisecondsSinceEpoch;
     final endTodayMs = DateTime(now.year, now.month, now.day, 23, 59, 59, 999).toUtc().millisecondsSinceEpoch;
 
-    final paymentsToday = await (db.select(db.payments)
+    var paymentsToday = await (db.select(db.payments)
           ..where((p) => p.receivedAtMs.isBiggerOrEqualValue(startTodayMs) & p.receivedAtMs.isSmallerOrEqualValue(endTodayMs)))
         .get();
+
+    if (ownUserId != null) {
+      final payOwners = await _loadOwnerMap('payment');
+      final saleOwners = await _loadOwnerMap('sale');
+      paymentsToday = paymentsToday.where((p) {
+        final owner = payOwners[p.id] ?? (p.saleId != null ? saleOwners[p.saleId!] : null);
+        return _isOwnedBy(owner, ownUserId);
+      }).toList();
+    }
 
     final saleIds = paymentsToday.map((p) => p.saleId).whereType<String>().toSet();
     final voidedSaleIds = saleIds.isEmpty
@@ -3460,14 +3556,23 @@ class LedgerRepository {
     return result;
   }
 
-  Future<Map<String, int>> getReceivedTodayByProvider() async {
+  Future<Map<String, int>> getReceivedTodayByProvider({String? ownUserId}) async {
     final now = DateTime.now();
     final startTodayMs = DateTime(now.year, now.month, now.day).toUtc().millisecondsSinceEpoch;
     final endTodayMs = DateTime(now.year, now.month, now.day, 23, 59, 59, 999).toUtc().millisecondsSinceEpoch;
 
-    final paymentsToday = await (db.select(db.payments)
+    var paymentsToday = await (db.select(db.payments)
           ..where((p) => p.receivedAtMs.isBiggerOrEqualValue(startTodayMs) & p.receivedAtMs.isSmallerOrEqualValue(endTodayMs)))
         .get();
+
+    if (ownUserId != null) {
+      final payOwners = await _loadOwnerMap('payment');
+      final saleOwners = await _loadOwnerMap('sale');
+      paymentsToday = paymentsToday.where((p) {
+        final owner = payOwners[p.id] ?? (p.saleId != null ? saleOwners[p.saleId!] : null);
+        return _isOwnedBy(owner, ownUserId);
+      }).toList();
+    }
 
     final saleIds = paymentsToday.map((p) => p.saleId).whereType<String>().toSet();
     final voidedSaleIds = saleIds.isEmpty
@@ -3505,14 +3610,23 @@ class LedgerRepository {
     return result;
   }
 
-  Future<int> getCashExpectedInDrawer() async {
+  Future<int> getCashExpectedInDrawer({String? ownUserId}) async {
     final now = DateTime.now();
     final startTodayMs = DateTime(now.year, now.month, now.day).toUtc().millisecondsSinceEpoch;
     final endTodayMs = DateTime(now.year, now.month, now.day, 23, 59, 59, 999).toUtc().millisecondsSinceEpoch;
 
-    final cashPayments = await (db.select(db.payments)
+    var cashPayments = await (db.select(db.payments)
           ..where((p) => p.method.equals('cash') & p.receivedAtMs.isBiggerOrEqualValue(startTodayMs) & p.receivedAtMs.isSmallerOrEqualValue(endTodayMs)))
         .get();
+
+    if (ownUserId != null) {
+      final payOwners = await _loadOwnerMap('payment');
+      final saleOwners = await _loadOwnerMap('sale');
+      cashPayments = cashPayments.where((p) {
+        final owner = payOwners[p.id] ?? (p.saleId != null ? saleOwners[p.saleId!] : null);
+        return _isOwnedBy(owner, ownUserId);
+      }).toList();
+    }
 
     final saleIds = cashPayments.map((p) => p.saleId).whereType<String>().toSet();
     final voidedSaleIds = saleIds.isEmpty
@@ -3635,7 +3749,13 @@ class LedgerRepository {
     return db.select(db.sales).watch().asyncMap((_) => getOverdueCount());
   }
 
-  Future<List<SaleWithDetails>> listSalesWithDetails({int? limit, int? fromMs, int? toMs, String? locationId}) async {
+  Future<List<SaleWithDetails>> listSalesWithDetails({
+    int? limit,
+    int? fromMs,
+    int? toMs,
+    String? locationId,
+    String? ownUserId,
+  }) async {
     var q = db.select(db.sales);
     if (locationId != null) {
       q = q..where((s) => s.locationId.equals(locationId));
@@ -3647,11 +3767,18 @@ class LedgerRepository {
       q = q..where((s) => s.createdAtMs.isSmallerOrEqualValue(toMs));
     }
     q = q..orderBy([(s) => OrderingTerm(expression: s.createdAtMs, mode: OrderingMode.desc)]);
-    if (limit != null) {
+    if (limit != null && ownUserId == null) {
       q = q..limit(limit);
     }
 
-    final sales = await q.get();
+    var sales = await q.get();
+    if (ownUserId != null) {
+      final saleOwners = await _loadOwnerMap('sale');
+      sales = sales.where((s) => _isOwnedBy(saleOwners[s.id], ownUserId)).toList();
+      if (limit != null && sales.length > limit) {
+        sales = sales.sublist(0, limit);
+      }
+    }
     final result = <SaleWithDetails>[];
 
     for (final s in sales) {

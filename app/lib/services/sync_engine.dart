@@ -15,6 +15,7 @@ import 'licensing/license_gate.dart';
 import 'licensing/license_models.dart';
 import 'licensing/license_storage.dart';
 import 'payment_verification_service.dart';
+import 'user_access_service.dart';
 
 enum SyncStatus {
   offline,
@@ -68,6 +69,7 @@ class SyncEngine {
   final LicenseGate? licenseGate;
   final ClockService? clockService;
   final LicenseStorage? licenseStorage;
+  final UserAccessService? userAccessService;
   Future<void> Function()? onPaymentsPulled;
 
   final ValueNotifier<SyncEngineState> stateNotifier;
@@ -89,6 +91,7 @@ class SyncEngine {
     this.licenseGate,
     this.clockService,
     this.licenseStorage,
+    this.userAccessService,
     this.onPaymentsPulled,
   }) : stateNotifier = ValueNotifier(
          const SyncEngineState(status: SyncStatus.offline),
@@ -211,6 +214,7 @@ class SyncEngine {
       bool hasMoreServerChanges = true;
       bool hasMoreLocalChanges = true;
       bool pulledDigitalPayments = false;
+      int? latestPermVersion;
       final serverRejections = <String>[];
       final initialPending = await db.countPendingOutbox();
 
@@ -270,6 +274,9 @@ class SyncEngine {
           changes: wireChanges,
         );
 
+        if (response.permVersion != null) {
+          latestPermVersion = response.permVersion;
+        }
         if (response.serverTime != null) {
           try {
             final st = DateTime.parse(response.serverTime!);
@@ -413,6 +420,18 @@ class SyncEngine {
         unawaited(onPaymentsPulled!());
       }
 
+      // Refresh user role & permissions from /v1/me if not yet loaded or perm_version changed
+      final accessSvc = userAccessService ?? UserAccessService.instance;
+      if (accessSvc != null) {
+        final needsProfile = accessSvc.current.userId == null ||
+            (latestPermVersion != null && latestPermVersion != accessSvc.current.permVersion);
+        if (needsProfile) {
+          try {
+            await syncUserProfile();
+          } catch (_) {}
+        }
+      }
+
       // Fetch latest shop license from server if paired
       if (licenseGate != null) {
         try {
@@ -452,6 +471,37 @@ class SyncEngine {
     }
   }
 
+  /// Explicitly fetches `/v1/me` and updates local role/permissions cache.
+  Future<UserPermissions?> syncUserProfile() async {
+    final enabled = await storage.isOnlineEnabled();
+    final token = await storage.getDeviceToken();
+    final serverUrl = await storage.getServerUrl();
+    if (!enabled || token == null || serverUrl.isEmpty) {
+      return null;
+    }
+
+    final meData = await api.getMe(serverUrl: serverUrl, deviceToken: token);
+    final userObj = meData['user'] as Map<String, dynamic>?;
+    final meShopId = (userObj?['shop_id'] ?? meData['shop_id'])?.toString();
+    if (meShopId != null && meShopId.isNotEmpty) {
+      await licenseStorage?.savePairedShopUuid(meShopId);
+    }
+
+    final accessSvc = userAccessService ?? UserAccessService.instance;
+    if (accessSvc != null) {
+      return accessSvc.saveFromMeResponse(meData);
+    }
+
+    final meRole = (userObj?['role'] ?? meData['role'])?.toString();
+    if (meRole != null && meRole.isNotEmpty) {
+      await db.customStatement(
+        'INSERT OR REPLACE INTO app_settings (key, value) VALUES (?, ?);',
+        ['user_role', meRole],
+      );
+    }
+    return null;
+  }
+
   /// Explicitly sync license from server and return the verification result.
   Future<LicenseVerificationResult?> syncLicense() async {
     final enabled = await storage.isOnlineEnabled();
@@ -469,12 +519,17 @@ class SyncEngine {
         final meData = await api.getMe(serverUrl: serverUrl, deviceToken: token);
         final userObj = meData['user'] as Map<String, dynamic>?;
         final meShopId = (userObj?['shop_id'] ?? meData['shop_id'])?.toString();
-        final meRole = (userObj?['role'] ?? meData['role'])?.toString();
-        if (meRole != null && meRole.isNotEmpty) {
-          await db.customStatement(
-            'INSERT OR REPLACE INTO app_settings (key, value) VALUES (?, ?);',
-            ['user_role', meRole],
-          );
+        final accessSvc = userAccessService ?? UserAccessService.instance;
+        if (accessSvc != null) {
+          await accessSvc.saveFromMeResponse(meData);
+        } else {
+          final meRole = (userObj?['role'] ?? meData['role'])?.toString();
+          if (meRole != null && meRole.isNotEmpty) {
+            await db.customStatement(
+              'INSERT OR REPLACE INTO app_settings (key, value) VALUES (?, ?);',
+              ['user_role', meRole],
+            );
+          }
         }
         if (meShopId != null && meShopId.isNotEmpty) {
           shopUuid = meShopId;
@@ -644,6 +699,10 @@ class SyncEngine {
       await db
           .into(db.movements)
           .insert(movement, mode: InsertMode.insertOrIgnore);
+      final movUserId = data['user_id']?.toString();
+      if (movUserId != null && movUserId.isNotEmpty) {
+        await db.setRecordOwner('movement', movId, movUserId);
+      }
       return;
     }
 
@@ -687,6 +746,10 @@ class SyncEngine {
       );
 
       await db.into(db.sales).insert(sale, mode: InsertMode.insertOrReplace);
+      final saleUserId = data['user_id']?.toString();
+      if (saleUserId != null && saleUserId.isNotEmpty) {
+        await db.setRecordOwner('sale', saleId, saleUserId);
+      }
       return;
     }
 
@@ -734,6 +797,10 @@ class SyncEngine {
       await db
           .into(db.payments)
           .insert(payment, mode: InsertMode.insertOrIgnore);
+      final payUserId = data['user_id']?.toString();
+      if (payUserId != null && payUserId.isNotEmpty) {
+        await db.setRecordOwner('payment', payId, payUserId);
+      }
 
       final vStatus = data['verification_status']?.toString();
       if (vStatus == PaymentVerificationRecord.statusVerified ||

@@ -21,6 +21,7 @@ import '../../services/licensing/license_gate.dart';
 import '../../services/notification_service.dart';
 import '../../services/payment_verification_service.dart';
 import '../../services/sync_engine.dart';
+import '../../services/user_access_service.dart';
 import '../../utils/quantity_formatter.dart';
 import '../widgets/warehouse_setup_sheet.dart';
 import 'error_log_screen.dart';
@@ -37,6 +38,7 @@ class SettingsScreen extends StatefulWidget {
   final LocalAuthentication? localAuth;
   final LicenseGate? licenseGate;
   final InstallIdService? installIdService;
+  final UserAccessService? userAccessService;
 
   const SettingsScreen({
     super.key,
@@ -49,6 +51,7 @@ class SettingsScreen extends StatefulWidget {
     this.localAuth,
     this.licenseGate,
     this.installIdService,
+    this.userAccessService,
   });
 
   @override
@@ -59,6 +62,9 @@ class _SettingsScreenState extends State<SettingsScreen> {
   late final BackupService _backupService;
   late final ExportService _exportService;
   late final NotificationService _notificationService;
+  late final UserAccessService _accessService;
+  bool _ownsAccessService = false;
+  UserPermissions _perms = UserPermissions.ownerDefault;
 
   bool _isLoading = false;
 
@@ -127,11 +133,29 @@ class _SettingsScreenState extends State<SettingsScreen> {
     _backupService = widget.backupService ?? BackupService(db: widget.db, repository: widget.repository);
     _exportService = ExportService(repository: widget.repository);
     _notificationService = NotificationService(repository: widget.repository);
+    if (widget.userAccessService != null) {
+      _accessService = widget.userAccessService!;
+    } else if (UserAccessService.instance != null) {
+      _accessService = UserAccessService.instance!;
+    } else {
+      _accessService = UserAccessService(db: widget.db);
+      _ownsAccessService = true;
+    }
+    _perms = _accessService.current;
     _loadAllSettings();
+  }
+
+  @override
+  void dispose() {
+    if (_ownsAccessService) {
+      _accessService.dispose();
+    }
+    super.dispose();
   }
 
   Future<void> _loadAllSettings() async {
     setState(() => _isLoading = true);
+    final perms = await _accessService.load();
 
     // Online info
     final online = await widget.authStorage.isOnlineEnabled();
@@ -151,14 +175,16 @@ class _SettingsScreenState extends State<SettingsScreen> {
     final allowNeg = await widget.repository.getAllowNegativeStock();
     final blockMatShort = await widget.repository.getBlockSaleWhenMaterialShort();
 
-    // Backups
+    // Backups (owner only)
     List<File> backups = [];
-    try {
-      backups = await _backupService.listAllBackups().timeout(
-        const Duration(milliseconds: 300),
-        onTimeout: () => [],
-      );
-    } catch (_) {}
+    if (perms.isOwner) {
+      try {
+        backups = await _backupService.listAllBackups().timeout(
+          const Duration(milliseconds: 300),
+          onTimeout: () => [],
+        );
+      } catch (_) {}
+    }
     final reminderDays = await widget.repository.getBackupReminderDays();
     final lastBackup = await widget.repository.getLastBackupMs();
     final notifs = await widget.repository.isNotificationsEnabled();
@@ -190,14 +216,20 @@ class _SettingsScreenState extends State<SettingsScreen> {
     final dubeTime = await widget.repository.getDubeReminderTime();
     final vatEnabled = await widget.repository.getVatEnabled();
 
-    final payVerifSvc = PaymentVerificationService.instance ??
-        PaymentVerificationService(db: widget.db, authStorage: widget.authStorage);
-    final smsEnabled = await payVerifSvc.isEnabled();
-    final smsPerm = await payVerifSvc.hasPermission();
-    final smsCount = await widget.db.countBankSmsRecords();
+    bool smsEnabled = false;
+    bool smsPerm = false;
+    int smsCount = 0;
+    if (perms.isOwner) {
+      final payVerifSvc = PaymentVerificationService.instance ??
+          PaymentVerificationService(db: widget.db, authStorage: widget.authStorage);
+      smsEnabled = await payVerifSvc.isEnabled();
+      smsPerm = await payVerifSvc.hasPermission();
+      smsCount = await widget.db.countBankSmsRecords();
+    }
 
     if (mounted) {
       setState(() {
+        _perms = perms;
         _isOnline = online;
         _deviceName = device;
         _shopName = shop;
@@ -973,9 +1005,96 @@ class _SettingsScreenState extends State<SettingsScreen> {
           : ListView(
               padding: const EdgeInsets.all(16),
               children: [
+                // Staff / Cashier limited account card
+                if (!_perms.isOwner) ...[
+                  _buildSectionHeader(_t(en: 'Account & Role', am: 'መለያ እና ሚና', om: 'Herrega fi Gahee')),
+                  Card(
+                    key: const Key('staff_account_card'),
+                    shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
+                    child: Padding(
+                      padding: const EdgeInsets.all(16),
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Row(
+                            children: [
+                              const Icon(Icons.badge_outlined, color: Color(0xFF0F766E), size: 28),
+                              const SizedBox(width: 12),
+                              Expanded(
+                                child: Column(
+                                  crossAxisAlignment: CrossAxisAlignment.start,
+                                  children: [
+                                    Text(
+                                      _perms.userName?.isNotEmpty == true
+                                          ? _perms.userName!
+                                          : _perms.roleLabel(langCode: _language),
+                                      style: const TextStyle(fontSize: 16, fontWeight: FontWeight.bold),
+                                    ),
+                                    Text(
+                                      '${_perms.roleLabel(langCode: _language)}${_shopName != null ? ' • $_shopName' : ''}',
+                                      style: TextStyle(
+                                        fontSize: 12.5,
+                                        color: Theme.of(context).colorScheme.onSurfaceVariant,
+                                      ),
+                                    ),
+                                  ],
+                                ),
+                              ),
+                            ],
+                          ),
+                          const SizedBox(height: 10),
+                          Text(
+                            isAm
+                                ? 'የሱቅ ቅንብሮች በባለቤቱ ብቻ ይቀየራሉ። እዚህ የግል ስልክዎን ቋንቋ፣ ገጽታ እና የመቆለፊያ ቅንብር መቀየር ይችላሉ።'
+                                : 'Shop settings are managed by the owner. You can customize language, display, and app lock for this device.',
+                            style: TextStyle(
+                              fontSize: 12,
+                              color: Theme.of(context).colorScheme.onSurfaceVariant,
+                            ),
+                          ),
+                          if (_isOnline) ...[
+                            const SizedBox(height: 12),
+                            OutlinedButton.icon(
+                              style: OutlinedButton.styleFrom(minimumSize: const Size.fromHeight(44)),
+                              onPressed: () async {
+                                try {
+                                  await widget.syncEngine.syncUserProfile();
+                                  await widget.syncEngine.syncNow();
+                                  await _loadAllSettings();
+                                  if (mounted) {
+                                    ScaffoldMessenger.of(this.context).showSnackBar(
+                                      SnackBar(
+                                        content: Text(
+                                          isAm ? 'ፍቃዶች እና ዳታ ተዘምነዋል' : 'Permissions and sync refreshed',
+                                        ),
+                                      ),
+                                    );
+                                  }
+                                } catch (e) {
+                                  if (mounted) {
+                                    ScaffoldMessenger.of(this.context).showSnackBar(
+                                      SnackBar(content: Text(e.toString())),
+                                    );
+                                  }
+                                }
+                              },
+                              icon: const Icon(Icons.sync_rounded),
+                              label: Text(
+                                isAm ? 'ፍቃዶችን አድስ እና አመሳስል' : 'Refresh Permissions & Sync',
+                              ),
+                            ),
+                          ],
+                        ],
+                      ),
+                    ),
+                  ),
+                  const SizedBox(height: 20),
+                ],
+
                 // ==========================================
-                // 1. SHOP
+                // 1. SHOP (Owner only)
                 // ==========================================
+                if (_perms.isOwner) ...[
                 _buildSectionHeader(_t(en: '1. Shop Info', am: '1. የሱቅ መረጃ', om: '1. Odeeffannoo Suuqii')),
                 Card(
                   shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
@@ -1108,11 +1227,16 @@ class _SettingsScreenState extends State<SettingsScreen> {
                   ),
                 ),
                 const SizedBox(height: 20),
+                ],
 
                 // ==========================================
                 // 2. LANGUAGE & DISPLAY
                 // ==========================================
-                _buildSectionHeader(_t(en: '2. Language & Display', am: '2. ቋንቋ እና ገጽታ', om: '2. Afaan fi Mul\'ata')),
+                _buildSectionHeader(
+                  _perms.isOwner
+                      ? _t(en: '2. Language & Display', am: '2. ቋንቋ እና ገጽታ', om: "2. Afaan fi Mul'ata")
+                      : _t(en: 'Language & Display', am: 'ቋንቋ እና ገጽታ', om: "Afaan fi Mul'ata"),
+                ),
                 Card(
                   shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
                   child: Column(
@@ -1279,8 +1403,9 @@ class _SettingsScreenState extends State<SettingsScreen> {
                 const SizedBox(height: 20),
 
                 // ==========================================
-                // 3. PAYMENTS
+                // 3. PAYMENTS (Owner only)
                 // ==========================================
+                if (_perms.isOwner) ...[
                 _buildSectionHeader(_t(en: '3. Payments & Dube', am: '3. ክፍያዎች እና ዱቤ', om: '3. Kaffaltiiwwan fi Liqii')),
                 Card(
                   shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
@@ -1807,11 +1932,16 @@ class _SettingsScreenState extends State<SettingsScreen> {
                   ),
                 ),
                 const SizedBox(height: 20),
+                ],
 
                 // ==========================================
                 // 7. SECURITY
                 // ==========================================
-                _buildSectionHeader(_t(en: '7. Security', am: '7. ደህንነት', om: '7. Nageenya')),
+                _buildSectionHeader(
+                  _perms.isOwner
+                      ? _t(en: '7. Security', am: '7. ደህንነት', om: '7. Nageenya')
+                      : _t(en: 'Security', am: 'ደህንነት', om: 'Nageenya'),
+                ),
                 Card(
                   shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
                   child: Column(
@@ -1846,7 +1976,11 @@ class _SettingsScreenState extends State<SettingsScreen> {
                 // ==========================================
                 // 8. ABOUT
                 // ==========================================
-                _buildSectionHeader(_t(en: '8. About', am: '8. ስለ መተግበሪያው', om: '8. Waa\'ee Appichaa')),
+                _buildSectionHeader(
+                  _perms.isOwner
+                      ? _t(en: '8. About', am: '8. ስለ መተግበሪያው', om: "8. Waa'ee Appichaa")
+                      : _t(en: 'About', am: 'ስለ መተግበሪያው', om: "Waa'ee Appichaa"),
+                ),
                 Card(
                   shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
                   child: Column(
@@ -1863,31 +1997,33 @@ class _SettingsScreenState extends State<SettingsScreen> {
                         title: Text(isAm ? 'ዕቃ ዝርዝር' : 'Inventory'),
                         subtitle: const Text('Version 1.0.0 (Build 1) • Offline-First'),
                       ),
-                      const Divider(height: 1),
-                      ListTile(
-                        leading: const Icon(Icons.verified_user_outlined, color: Color(0xFF0F766E)),
-                        title: Text(isAm ? 'የመተግበሪያ ፈቃድ' : 'App License & Activation'),
-                        subtitle: Text(
-                          isAm
-                              ? 'የፈቃድ ሁኔታ፣ የመሳሪያ ኮድ እና ማግበሪያ'
-                              : 'License status, device code, and activation',
-                        ),
-                        trailing: const Icon(Icons.chevron_right),
-                        onTap: () {
-                          if (widget.licenseGate != null && widget.installIdService != null) {
-                            Navigator.of(context).push(
-                              MaterialPageRoute(
-                                builder: (ctx) => LicenseScreen(
-                                  licenseGate: widget.licenseGate!,
-                                  installIdService: widget.installIdService!,
-                                  repository: widget.repository,
-                                  syncEngine: widget.syncEngine,
+                      if (_perms.isOwner) ...[
+                        const Divider(height: 1),
+                        ListTile(
+                          leading: const Icon(Icons.verified_user_outlined, color: Color(0xFF0F766E)),
+                          title: Text(isAm ? 'የመተግበሪያ ፈቃድ' : 'App License & Activation'),
+                          subtitle: Text(
+                            isAm
+                                ? 'የፈቃድ ሁኔታ፣ የመሳሪያ ኮድ እና ማግበሪያ'
+                                : 'License status, device code, and activation',
+                          ),
+                          trailing: const Icon(Icons.chevron_right),
+                          onTap: () {
+                            if (widget.licenseGate != null && widget.installIdService != null) {
+                              Navigator.of(context).push(
+                                MaterialPageRoute(
+                                  builder: (ctx) => LicenseScreen(
+                                    licenseGate: widget.licenseGate!,
+                                    installIdService: widget.installIdService!,
+                                    repository: widget.repository,
+                                    syncEngine: widget.syncEngine,
+                                  ),
                                 ),
-                              ),
-                            );
-                          }
-                        },
-                      ),
+                              );
+                            }
+                          },
+                        ),
+                      ],
                       const Divider(height: 1),
                       ListTile(
                         leading: const Icon(Icons.bug_report_outlined, color: Colors.blueGrey),
@@ -1904,14 +2040,16 @@ class _SettingsScreenState extends State<SettingsScreen> {
                           );
                         },
                       ),
-                      const Divider(height: 1),
-                      ListTile(
-                        leading: const Icon(Icons.fact_check_outlined, color: Color(0xFF0F766E)),
-                        title: Text(isAm ? 'የውሂብ ምርመራ' : 'Data check'),
-                        subtitle: Text(isAm ? 'የስቶክ፣ ክፍያ እና የመረጃ ግንኙነት ምርመራ' : 'Check stock, payments, references, and outbox integrity'),
-                        trailing: const Icon(Icons.chevron_right),
-                        onTap: _runDataCheck,
-                      ),
+                      if (_perms.isOwner) ...[
+                        const Divider(height: 1),
+                        ListTile(
+                          leading: const Icon(Icons.fact_check_outlined, color: Color(0xFF0F766E)),
+                          title: Text(isAm ? 'የውሂብ ምርመራ' : 'Data check'),
+                          subtitle: Text(isAm ? 'የስቶክ፣ ክፍያ እና የመረጃ ግንኙነት ምርመራ' : 'Check stock, payments, references, and outbox integrity'),
+                          trailing: const Icon(Icons.chevron_right),
+                          onTap: _runDataCheck,
+                        ),
+                      ],
                       const Divider(height: 1),
                       ListTile(
                         leading: const Icon(Icons.article_outlined),

@@ -281,6 +281,7 @@ class AppDatabase extends _$AppDatabase {
       await _createIndexes();
       await _createCashFlowTable();
       await _createPaymentVerificationTables();
+      await _createRecordOwnersTable();
       await _seedDefaultLocationIfEmpty();
       await _seedStarterPaymentProviders();
       await _seedDefaultPaymentSettings();
@@ -376,6 +377,7 @@ class AppDatabase extends _$AppDatabase {
       await _createIndexes();
       await _createCashFlowTable();
       await _createPaymentVerificationTables();
+      await _createRecordOwnersTable();
       await _cleanupInvalidNonStockableAdjustMovements();
     },
   );
@@ -2380,6 +2382,38 @@ class AppDatabase extends _$AppDatabase {
         createdAtMs: (d['created_at_ms'] as num).toInt(),
       );
     }).toList();
+  }
+
+  // --- Record Ownership Tracking (for own-sales scoping) ---
+
+  Future<void> _createRecordOwnersTable() async {
+    await customStatement('''
+      CREATE TABLE IF NOT EXISTS record_owners (
+        entity TEXT NOT NULL,
+        entity_id TEXT NOT NULL,
+        user_id TEXT NOT NULL,
+        PRIMARY KEY (entity, entity_id)
+      );
+    ''');
+    await customStatement(
+      'CREATE INDEX IF NOT EXISTS idx_record_owners_user ON record_owners(entity, user_id);',
+    );
+  }
+
+  Future<String> getCurrentLocalOwnerId() async {
+    final row = await (select(appSettings)
+          ..where((s) => s.key.equals('user_id')))
+        .getSingleOrNull();
+    final id = row?.value.trim() ?? '';
+    return id.isNotEmpty ? id : 'local';
+  }
+
+  Future<void> setRecordOwner(String entity, String entityId, String userId) async {
+    if (userId.trim().isEmpty) return;
+    await customStatement(
+      'INSERT OR REPLACE INTO record_owners (entity, entity_id, user_id) VALUES (?, ?, ?);',
+      [entity, entityId, userId.trim()],
+    );
   }
 }
 

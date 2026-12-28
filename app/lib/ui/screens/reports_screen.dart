@@ -5,6 +5,7 @@ import '../../database/app_database.dart';
 import '../../repositories/ledger_repository.dart';
 import '../../services/demo_data_service.dart';
 import '../../services/export_service.dart';
+import '../../services/user_access_service.dart';
 import '../../utils/money_formatter.dart';
 import '../../utils/quantity_formatter.dart';
 import '../theme.dart';
@@ -22,8 +23,13 @@ enum ReportRange {
 
 class ReportsScreen extends StatefulWidget {
   final LedgerRepository repository;
+  final UserAccessService? userAccessService;
 
-  const ReportsScreen({super.key, required this.repository});
+  const ReportsScreen({
+    super.key,
+    required this.repository,
+    this.userAccessService,
+  });
 
   @override
   State<ReportsScreen> createState() => _ReportsScreenState();
@@ -55,12 +61,32 @@ class _ReportsScreenState extends State<ReportsScreen> {
   CashFlowSummary _cashFlow = CashFlowSummary.empty;
 
   late final ExportService _exportService;
+  late final UserAccessService _accessService;
+  bool _ownsAccessService = false;
+  UserPermissions _perms = UserPermissions.ownerDefault;
 
   @override
   void initState() {
     super.initState();
     _exportService = ExportService(repository: widget.repository);
+    if (widget.userAccessService != null) {
+      _accessService = widget.userAccessService!;
+    } else if (UserAccessService.instance != null) {
+      _accessService = UserAccessService.instance!;
+    } else {
+      _accessService = UserAccessService(db: widget.repository.db);
+      _ownsAccessService = true;
+    }
+    _perms = _accessService.current;
     _loadReport();
+  }
+
+  @override
+  void dispose() {
+    if (_ownsAccessService) {
+      _accessService.dispose();
+    }
+    super.dispose();
   }
 
   (int, int) _calculateTimeWindow() {
@@ -101,6 +127,9 @@ class _ReportsScreenState extends State<ReportsScreen> {
 
   Future<void> _loadReport() async {
     setState(() => _isLoading = true);
+    final perms = await _accessService.load();
+    _perms = perms;
+    final ownUserId = perms.ownSalesFilterUserId;
     final (fromMs, toMs) = _calculateTimeWindow();
 
     final locEnabled = await widget.repository.getLocationsEnabled();
@@ -109,7 +138,7 @@ class _ReportsScreenState extends State<ReportsScreen> {
     List<InTransitTransfer> inTransit = [];
     List<TransferDiscrepancy> disc = [];
 
-    if (locEnabled) {
+    if (locEnabled && perms.canViewAllReports) {
       locs = await widget.repository.listLocations();
       stockByLoc = await widget.repository.getStockByLocationReport();
       inTransit = await widget.repository.getInTransitTransfers();
@@ -120,28 +149,48 @@ class _ReportsScreenState extends State<ReportsScreen> {
       fromMs: fromMs,
       toMs: toMs,
       locationId: _selectedLocationId,
+      ownUserId: ownUserId,
     );
-    final stock = await widget.repository.getStockReport(
-      locationId: _selectedLocationId,
-    );
+    final stock = perms.canViewAllReports
+        ? await widget.repository.getStockReport(
+            locationId: _selectedLocationId,
+          )
+        : null;
     final salesByKind = await widget.repository.getSalesByKind(
       fromMs: fromMs,
       toMs: toMs,
       locationId: _selectedLocationId,
+      ownUserId: ownUserId,
     );
-    final matUsed = await widget.repository.getMaterialsUsed(
-      fromMs: fromMs,
-      toMs: toMs,
-      locationId: _selectedLocationId,
-    );
+    final matUsed = perms.canViewAllReports
+        ? await widget.repository.getMaterialsUsed(
+            fromMs: fromMs,
+            toMs: toMs,
+            locationId: _selectedLocationId,
+          )
+        : <MaterialUsedReportItem>[];
 
-    final recMethod = await widget.repository.getReceivedTodayByMethod();
-    final recProvider = await widget.repository.getReceivedTodayByProvider();
-    final cashDrawer = await widget.repository.getCashExpectedInDrawer();
-    final revVsRec = await widget.repository.getRevenueVsReceivedVsNewDubeToday();
-    final outDube = await widget.repository.getOutstandingDubeTotal();
-    final overdueCount = await widget.repository.getOverdueCount();
-    final cashFlow = await widget.repository.getCashFlowSummary(startMs: fromMs, endMs: toMs);
+    final recMethod = await widget.repository.getReceivedTodayByMethod(
+      ownUserId: ownUserId,
+    );
+    final recProvider = await widget.repository.getReceivedTodayByProvider(
+      ownUserId: ownUserId,
+    );
+    final cashDrawer = await widget.repository.getCashExpectedInDrawer(
+      ownUserId: ownUserId,
+    );
+    final revVsRec = perms.canViewAllReports
+        ? await widget.repository.getRevenueVsReceivedVsNewDubeToday()
+        : <String, int>{};
+    final outDube = perms.canViewDube
+        ? await widget.repository.getOutstandingDubeTotal()
+        : 0;
+    final overdueCount = perms.canViewDube
+        ? await widget.repository.getOverdueCount()
+        : 0;
+    final cashFlow = perms.canManageCashFlow
+        ? await widget.repository.getCashFlowSummary(startMs: fromMs, endMs: toMs)
+        : CashFlowSummary.empty;
 
     if (mounted) {
       setState(() {
@@ -226,15 +275,52 @@ class _ReportsScreenState extends State<ReportsScreen> {
   Widget build(BuildContext context) {
     final isAm = Localizations.localeOf(context).languageCode == 'am';
     final isDark = Theme.of(context).brightness == Brightness.dark;
+    if (!_perms.canViewReports) {
+      return Scaffold(
+        appBar: AppBar(
+          title: Text(isAm ? 'ሪፖርቶች እና ትንታኔ' : 'Reports & Analytics'),
+        ),
+        body: Center(
+          child: Padding(
+            padding: const EdgeInsets.all(24),
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                Icon(Icons.lock_outline, size: 52, color: Theme.of(context).colorScheme.onSurfaceVariant),
+                const SizedBox(height: 12),
+                Text(
+                  isAm ? 'የሪፖርት መዳረሻ የለዎትም' : 'Reports Access Restricted',
+                  style: const TextStyle(fontSize: 16, fontWeight: FontWeight.bold),
+                ),
+                const SizedBox(height: 6),
+                Text(
+                  isAm
+                      ? 'የሱቁ ባለቤት የሪፖርት ፍቃድ ሲሰጥዎ እዚህ መመልከት ይችላሉ።'
+                      : 'Ask the shop owner to enable report permissions for your account.',
+                  textAlign: TextAlign.center,
+                  style: TextStyle(color: Theme.of(context).colorScheme.onSurfaceVariant),
+                ),
+              ],
+            ),
+          ),
+        ),
+      );
+    }
+
     return Scaffold(
       appBar: AppBar(
-        title: Text(isAm ? 'ሪፖርቶች እና ትንታኔ' : 'Reports & Analytics'),
+        title: Text(
+          _perms.ownSalesOnly
+              ? (isAm ? 'የእኔ የሽያጭ ሪፖርት' : 'My Sales Report')
+              : (isAm ? 'ሪፖርቶች እና ትንታኔ' : 'Reports & Analytics'),
+        ),
         actions: [
-          IconButton(
-            icon: const Icon(Icons.share_outlined),
-            tooltip: isAm ? 'የሽያጭ CSV አውርድ' : 'Export Sales CSV',
-            onPressed: _salesReport == null ? null : _exportSalesReport,
-          ),
+          if (_perms.canExport)
+            IconButton(
+              icon: const Icon(Icons.share_outlined),
+              tooltip: isAm ? 'የሽያጭ CSV አውርድ' : 'Export Sales CSV',
+              onPressed: _salesReport == null ? null : _exportSalesReport,
+            ),
           IconButton(
             icon: const Icon(Icons.refresh),
             onPressed: _loadReport,
@@ -270,7 +356,7 @@ class _ReportsScreenState extends State<ReportsScreen> {
           ),
           const Divider(height: 1),
 
-          if (_locationsEnabled) ...[
+          if (_locationsEnabled && _perms.canViewAllReports) ...[
             Padding(
               padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 4),
               child: Row(
@@ -306,54 +392,61 @@ class _ReportsScreenState extends State<ReportsScreen> {
             const Divider(height: 1),
           ],
 
-          Padding(
-            padding: const EdgeInsets.fromLTRB(16, 10, 16, 6),
-            child: FilledButton.icon(
-              style: FilledButton.styleFrom(
-                backgroundColor: const Color(0xFF0F766E),
-                foregroundColor: Colors.white,
-                minimumSize: const Size.fromHeight(46),
-                shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
-              ),
-              onPressed: () {
-                Navigator.of(context).push(
-                  MaterialPageRoute(
-                    builder: (ctx) => ProfitScreen(
-                      repository: widget.repository,
+          if (_perms.canViewProfit)
+            Padding(
+              padding: const EdgeInsets.fromLTRB(16, 10, 16, 6),
+              child: FilledButton.icon(
+                style: FilledButton.styleFrom(
+                  backgroundColor: const Color(0xFF0F766E),
+                  foregroundColor: Colors.white,
+                  minimumSize: const Size.fromHeight(46),
+                  shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
+                ),
+                onPressed: () {
+                  Navigator.of(context).push(
+                    MaterialPageRoute(
+                      builder: (ctx) => ProfitScreen(
+                        repository: widget.repository,
+                      ),
                     ),
-                  ),
-                );
-              },
-              icon: const Icon(Icons.trending_up_rounded, size: 20),
-              label: Text(
-                Localizations.localeOf(context).languageCode == 'om'
-                    ? "Bu'aa Ilaali"
-                    : (isAm ? 'ትርፍ እይ' : 'See Profit'),
-                style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 14),
+                  );
+                },
+                icon: const Icon(Icons.trending_up_rounded, size: 20),
+                label: Text(
+                  Localizations.localeOf(context).languageCode == 'om'
+                      ? "Bu'aa Ilaali"
+                      : (isAm ? 'ትርፍ እይ' : 'See Profit'),
+                  style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 14),
+                ),
               ),
             ),
-          ),
 
           Expanded(
             child: _isLoading
                 ? const Center(child: CircularProgressIndicator())
-                : ((_salesReport?.salesCount ?? 0) == 0 && (_stockReport?.totalProductsCount ?? 0) == 0)
+                : ((_salesReport?.salesCount ?? 0) == 0 && (!_perms.canViewAllReports || (_stockReport?.totalProductsCount ?? 0) == 0))
                     ? EmptyStateWidget(
                         icon: Icons.insights_outlined,
                         title: isAm ? 'ሪፖርት የሚሰራ ዳታ የለም' : 'No Report Data',
-                        description: isAm
-                            ? 'ሽያጭ በማካሄድ ወይም ዕቃዎችን በማስገባት የእለት፣ የሳምንት እና የወር የንግድ ሪፖርቶችዎን እዚህ ይመልከቱ።'
-                            : 'Start selling or adding products to view business performance reports.',
+                        description: _perms.ownSalesOnly
+                            ? (isAm
+                                ? 'በዚህ ጊዜ ውስጥ በእርስዎ የተመዘገበ ሽያጭ የለም።'
+                                : 'No sales recorded by you in this time period.')
+                            : (isAm
+                                ? 'ሽያጭ በማካሄድ ወይም ዕቃዎችን በማስገባት የእለት፣ የሳምንት እና የወር የንግድ ሪፖርቶችዎን እዚህ ይመልከቱ።'
+                                : 'Start selling or adding products to view business performance reports.'),
                         primaryButtonLabel: isAm ? 'ወደ ኋላ ተመለስ' : 'Go Back',
                         primaryButtonIcon: Icons.arrow_back,
                         onPrimaryPressed: () => Navigator.of(context).pop(),
-                        secondaryButtonLabel: isAm ? 'የሙከራ ዕቃዎች ጫን' : 'Load Demo Data',
-                        secondaryButtonIcon: Icons.auto_awesome,
-                        onSecondaryPressed: () async {
-                          final demoService = DemoDataService(repository: widget.repository);
-                          await demoService.loadDemoProducts();
-                          await _loadReport();
-                        },
+                        secondaryButtonLabel: _perms.isOwner ? (isAm ? 'የሙከራ ዕቃዎች ጫን' : 'Load Demo Data') : null,
+                        secondaryButtonIcon: _perms.isOwner ? Icons.auto_awesome : null,
+                        onSecondaryPressed: _perms.isOwner
+                            ? () async {
+                                final demoService = DemoDataService(repository: widget.repository);
+                                await demoService.loadDemoProducts();
+                                await _loadReport();
+                              }
+                            : null,
                       )
                     : RefreshIndicator(
                     onRefresh: _loadReport,
@@ -373,7 +466,9 @@ class _ReportsScreenState extends State<ReportsScreen> {
                               const SizedBox(width: 8),
                               Expanded(
                                 child: Text(
-                                  isAm ? 'ሪፖርት: ${_getRangeLabel(isAm)}' : 'Viewing: ${_getRangeLabel(isAm)}',
+                                  _perms.ownSalesOnly
+                                      ? (isAm ? 'የእኔ ሽያጭ ሪፖርት: ${_getRangeLabel(isAm)}' : 'My Sales Only: ${_getRangeLabel(isAm)}')
+                                      : (isAm ? 'ሪፖርት: ${_getRangeLabel(isAm)}' : 'Viewing: ${_getRangeLabel(isAm)}'),
                                   style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 13),
                                 ),
                               ),
@@ -386,17 +481,21 @@ class _ReportsScreenState extends State<ReportsScreen> {
                         _buildSalesKpiCards(),
                         const SizedBox(height: 18),
 
-                        // Section 1.5: Payments & Cash Drawer & Dube
-                        _buildPaymentsAndDubeSection(),
-                        const SizedBox(height: 18),
+                        // Section 1.5: Payments & Cash Drawer & Dube (full report only)
+                        if (_perms.canViewAllReports) ...[
+                          _buildPaymentsAndDubeSection(),
+                          const SizedBox(height: 18),
+                        ],
 
                         // Section 1.6: Sales by Type
                         _buildSalesByTypeSection(),
                         const SizedBox(height: 18),
 
-                        // Section 1.7: Materials Used
-                        _buildMaterialsUsedSection(),
-                        const SizedBox(height: 18),
+                        // Section 1.7: Materials Used (full report only)
+                        if (_perms.canViewAllReports) ...[
+                          _buildMaterialsUsedSection(),
+                          const SizedBox(height: 18),
+                        ],
 
                         // Section 2: Top Products by Revenue
                         _buildTopProductsSection(
@@ -414,11 +513,13 @@ class _ReportsScreenState extends State<ReportsScreen> {
                         ),
                         const SizedBox(height: 18),
 
-                        // Section 4: Stock Valuation Report
-                        _buildStockValuationCard(),
-                        const SizedBox(height: 18),
+                        // Section 4: Stock Valuation Report (full report only)
+                        if (_perms.canViewAllReports) ...[
+                          _buildStockValuationCard(),
+                          const SizedBox(height: 18),
+                        ],
 
-                        if (_locationsEnabled) ...[
+                        if (_locationsEnabled && _perms.canViewAllReports) ...[
                           // Section 5: Stock by Location
                           _buildStockByLocationCard(),
                           const SizedBox(height: 18),
@@ -514,66 +615,67 @@ class _ReportsScreenState extends State<ReportsScreen> {
                 );
               }),
             ),
-            const SizedBox(width: 10),
-
-            // Estimated Profit Card
-            Expanded(
-              child: Builder(builder: (ctx) {
-                final isDark = Theme.of(ctx).brightness == Brightness.dark;
-                final tokens = profitCents != null ? AppColors.infoTokens(isDark) : AppColors.neutralTokens(isDark);
-                return Card(
-                  elevation: isDark ? 0 : 1,
-                  color: tokens.bg,
-                  shape: RoundedRectangleBorder(
-                    borderRadius: BorderRadius.circular(12),
-                    side: BorderSide(color: isDark ? tokens.border : AppColors.outlineLight, width: 0.8),
-                  ),
-                  child: Padding(
-                    padding: const EdgeInsets.all(14),
-                    child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      children: [
-                        Text(
-                          isAm ? 'የተገመተ ትርፍ' : 'Estimated Profit',
-                          maxLines: 1,
-                          overflow: TextOverflow.ellipsis,
-                          style: TextStyle(
-                            fontSize: 11,
-                            fontWeight: FontWeight.bold,
-                            color: tokens.fg,
-                          ),
-                        ),
-                        const SizedBox(height: 6),
-                        FittedBox(
-                          fit: BoxFit.scaleDown,
-                          alignment: Alignment.centerLeft,
-                          child: Text(
-                            profitCents != null ? MoneyFormatter.formatCents(profitCents) : 'N/A',
+            // Estimated Profit Card (only if user has cost.view permission)
+            if (_perms.canViewCost) ...[
+              const SizedBox(width: 10),
+              Expanded(
+                child: Builder(builder: (ctx) {
+                  final isDark = Theme.of(ctx).brightness == Brightness.dark;
+                  final tokens = profitCents != null ? AppColors.infoTokens(isDark) : AppColors.neutralTokens(isDark);
+                  return Card(
+                    elevation: isDark ? 0 : 1,
+                    color: tokens.bg,
+                    shape: RoundedRectangleBorder(
+                      borderRadius: BorderRadius.circular(12),
+                      side: BorderSide(color: isDark ? tokens.border : AppColors.outlineLight, width: 0.8),
+                    ),
+                    child: Padding(
+                      padding: const EdgeInsets.all(14),
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Text(
+                            isAm ? 'የተገመተ ትርፍ' : 'Estimated Profit',
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
                             style: TextStyle(
-                              fontSize: 18,
+                              fontSize: 11,
                               fontWeight: FontWeight.bold,
                               color: tokens.fg,
                             ),
                           ),
-                        ),
-                        const SizedBox(height: 4),
-                        Text(
-                          profitCents != null
-                              ? (isAm ? '${report?.itemsWithCostCount ?? 0} መግዣ ያላቸው' : '${report?.itemsWithCostCount ?? 0} items with cost')
-                              : (isAm ? 'ለማየት የመግዣ ዋጋ ያስገቡ' : 'Set cost price to see'),
-                          maxLines: 1,
-                          overflow: TextOverflow.ellipsis,
-                          style: TextStyle(
-                            fontSize: 10.5,
-                            color: isDark ? tokens.fg.withValues(alpha: 0.85) : (profitCents != null ? Colors.blue.shade700 : Colors.grey.shade600),
+                          const SizedBox(height: 6),
+                          FittedBox(
+                            fit: BoxFit.scaleDown,
+                            alignment: Alignment.centerLeft,
+                            child: Text(
+                              profitCents != null ? MoneyFormatter.formatCents(profitCents) : 'N/A',
+                              style: TextStyle(
+                                fontSize: 18,
+                                fontWeight: FontWeight.bold,
+                                color: tokens.fg,
+                              ),
+                            ),
                           ),
-                        ),
-                      ],
+                          const SizedBox(height: 4),
+                          Text(
+                            profitCents != null
+                                ? (isAm ? '${report?.itemsWithCostCount ?? 0} መግዣ ያላቸው' : '${report?.itemsWithCostCount ?? 0} items with cost')
+                                : (isAm ? 'ለማየት የመግዣ ዋጋ ያስገቡ' : 'Set cost price to see'),
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: TextStyle(
+                              fontSize: 10.5,
+                              color: isDark ? tokens.fg.withValues(alpha: 0.85) : (profitCents != null ? Colors.blue.shade700 : Colors.grey.shade600),
+                            ),
+                          ),
+                        ],
+                      ),
                     ),
-                  ),
-                );
-              }),
-            ),
+                  );
+                }),
+              ),
+            ],
           ],
         ),
         if ((report?.totalVatCents ?? 0) > 0) ...[

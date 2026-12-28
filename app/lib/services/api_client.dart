@@ -70,6 +70,7 @@ class SyncResponse {
   final List<Map<String, dynamic>> changes;
   final int cursor;
   final String? serverTime;
+  final int? permVersion;
 
   SyncResponse({
     required this.accepted,
@@ -77,6 +78,7 @@ class SyncResponse {
     required this.changes,
     required this.cursor,
     this.serverTime,
+    this.permVersion,
   });
 
   factory SyncResponse.fromJson(Map<String, dynamic> json) {
@@ -108,6 +110,9 @@ class SyncResponse {
         : int.tryParse(json['cursor']?.toString() ?? '0') ?? 0;
 
     final serverTime = json['server_time'] as String?;
+    final permVersion = json['perm_version'] is int
+        ? json['perm_version'] as int
+        : int.tryParse(json['perm_version']?.toString() ?? '');
 
     return SyncResponse(
       accepted: acceptedList,
@@ -115,6 +120,7 @@ class SyncResponse {
       changes: changesList,
       cursor: cursorInt,
       serverTime: serverTime,
+      permVersion: permVersion,
     );
   }
 }

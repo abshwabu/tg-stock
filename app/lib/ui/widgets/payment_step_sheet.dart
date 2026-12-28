@@ -4,6 +4,7 @@ import 'package:intl/intl.dart';
 import '../../database/app_database.dart';
 import '../../repositories/ledger_repository.dart';
 import '../../services/payment_verification_service.dart';
+import '../../services/user_access_service.dart';
 import '../../utils/money_formatter.dart';
 import '../../utils/phone_validator.dart';
 import '../../utils/quantity_formatter.dart';
@@ -97,7 +98,10 @@ class _PaymentStepSheetState extends State<PaymentStepSheet> {
 
     if (mounted) {
       setState(() {
-        _enabledMethods = methods;
+        final canDube = UserAccessService.instance?.current.canSellDube ?? true;
+        _enabledMethods = canDube
+            ? methods
+            : methods.where((m) => m != 'dube').toList();
         if (!_enabledMethods.contains(_selectedMethod)) {
           _selectedMethod = _enabledMethods.isNotEmpty ? _enabledMethods.first : 'cash';
         }
