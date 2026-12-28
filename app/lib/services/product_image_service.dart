@@ -46,6 +46,23 @@ class ProductImageService {
     }
   }
 
+  /// Batch-resolves existing local image [File]s for [productIds] in a single directory lookup.
+  static Future<Map<String, File>> getImageFiles(Iterable<String> productIds) async {
+    final result = <String, File>{};
+    try {
+      final dir = await _getImagesDir();
+      for (final id in productIds) {
+        final file = File(p.join(dir.path, '$id.jpg'));
+        if (file.existsSync()) {
+          result[id] = file;
+        }
+      }
+    } catch (_) {
+      // Ignore storage errors and fall back to placeholders
+    }
+    return result;
+  }
+
   /// Compresses and saves [sourceFile] as an optimized JPEG for [productId].
   static Future<File> saveImage(String productId, File sourceFile) async {
     final target = await _fileFor(productId);

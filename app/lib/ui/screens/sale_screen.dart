@@ -20,6 +20,11 @@ enum ProductSortMode {
   popularity,
 }
 
+enum SaleViewMode {
+  list,
+  grid,
+}
+
 class SaleScreen extends StatefulWidget {
   final LedgerRepository repository;
   final VoidCallback? onMutation;
@@ -40,11 +45,13 @@ class _SaleScreenState extends State<SaleScreen> {
   final List<SaleLineItem> _cart = [];
   List<ProductWithStock> _products = [];
   Map<String, ProductPopularity> _popularityMap = {};
+  Map<String, File> _productImages = {};
   Location? _activeLocation;
   bool _isLoading = false;
   bool _isLoadingProducts = true;
   String _searchQuery = '';
   ProductSortMode _sortMode = ProductSortMode.alphabet;
+  SaleViewMode _viewMode = SaleViewMode.list;
   final TextEditingController _searchController = TextEditingController();
   Timer? _searchDebounceTimer;
 
@@ -71,18 +78,28 @@ class _SaleScreenState extends State<SaleScreen> {
   }
 
   Future<void> _loadData() async {
+    final savedViewMode = await widget.repository.getSaleViewMode();
     final locEnabled = await widget.repository.getLocationsEnabled();
     final activeLoc = locEnabled ? await widget.repository.getActiveLocation() : null;
     final prods = await widget.repository.listProducts(locationId: activeLoc?.id);
     final popMap = await widget.repository.getProductPopularityMap(locationId: activeLoc?.id);
+    final images = await ProductImageService.getImageFiles(prods.map((e) => e.product.id));
     if (mounted) {
       setState(() {
+        _viewMode = savedViewMode == 'grid' ? SaleViewMode.grid : SaleViewMode.list;
         _activeLocation = activeLoc;
         _products = prods;
         _popularityMap = popMap;
+        _productImages = images;
         _isLoadingProducts = false;
       });
     }
+  }
+
+  Future<void> _setViewMode(SaleViewMode mode) async {
+    if (_viewMode == mode) return;
+    setState(() => _viewMode = mode);
+    await widget.repository.setSaleViewMode(mode == SaleViewMode.grid ? 'grid' : 'list');
   }
 
   int get _cartTotalCents {
@@ -903,6 +920,279 @@ class _SaleScreenState extends State<SaleScreen> {
     );
   }
 
+  Widget _buildGridImagePlaceholder(ProductWithStock item, bool isDark) {
+    final colorScheme = Theme.of(context).colorScheme;
+    final IconData icon;
+    final Color accent;
+    if (item.isService) {
+      icon = Icons.build_outlined;
+      accent = isDark ? const Color(0xFF60A5FA) : Colors.blue.shade600;
+    } else if (item.isConsumable) {
+      icon = Icons.science_outlined;
+      accent = isDark ? const Color(0xFFC084FC) : Colors.purple.shade600;
+    } else {
+      icon = Icons.inventory_2_outlined;
+      accent = colorScheme.onSurfaceVariant.withValues(alpha: 0.7);
+    }
+
+    return Container(
+      key: Key('sale_grid_placeholder_${item.product.id}'),
+      width: double.infinity,
+      height: double.infinity,
+      color: colorScheme.surfaceContainerHighest.withValues(alpha: isDark ? 0.65 : 0.85),
+      child: Center(
+        child: Icon(
+          icon,
+          size: 38,
+          color: accent,
+        ),
+      ),
+    );
+  }
+
+  Widget _buildProductGridCard(ProductWithStock item) {
+    final p = item.product;
+    final isDark = Theme.of(context).brightness == Brightness.dark;
+    final isAm = Localizations.localeOf(context).languageCode == 'am';
+    final colorScheme = Theme.of(context).colorScheme;
+    final inCartMilli = _qtyInCart(p.id);
+    final popularity = _popularityMap[p.id]?.saleCount ?? 0;
+    final imageFile = _productImages[p.id];
+
+    String stockLabel;
+    Color? stockColor;
+    if (item.isService) {
+      stockLabel = isAm
+          ? '🛠 አገልግሎት${p.askPrice ? ' (ዋጋ ጠይቅ)' : ''}'
+          : '🛠 Service${p.askPrice ? ' (Ask)' : ''}';
+      stockColor = isDark ? const Color(0xFF60A5FA) : Colors.blue.shade700;
+    } else if (item.isConsumable) {
+      stockLabel = isAm ? '🧪 የተዘጋጀ' : '🧪 Consumable';
+      stockColor = isDark ? const Color(0xFFC084FC) : Colors.purple.shade700;
+    } else {
+      stockLabel = isAm
+          ? 'ስቶክ: ${QuantityFormatter.formatDisplay(item.stockMilli)} ${p.unit}'
+          : 'Stock: ${QuantityFormatter.formatDisplay(item.stockMilli)} ${p.unit}';
+      if (item.isNegative) {
+        stockColor = isDark ? const Color(0xFFF87171) : Colors.red;
+      } else if (item.isLow) {
+        stockColor = isDark ? Colors.amber.shade300 : Colors.orange.shade800;
+      } else {
+        stockColor = colorScheme.onSurfaceVariant;
+      }
+    }
+
+    return Card(
+      key: Key('sale_grid_card_${p.id}'),
+      margin: EdgeInsets.zero,
+      clipBehavior: Clip.antiAlias,
+      elevation: 0.5,
+      shape: RoundedRectangleBorder(
+        borderRadius: BorderRadius.circular(12),
+        side: BorderSide(
+          color: inCartMilli > 0
+              ? Colors.deepOrange
+              : colorScheme.outline.withValues(alpha: 0.65),
+          width: inCartMilli > 0 ? 1.6 : 0.9,
+        ),
+      ),
+      child: InkWell(
+        onTap: () => _promptQuantityAndPrice(p),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            Expanded(
+              child: Stack(
+                fit: StackFit.expand,
+                children: [
+                  if (imageFile != null)
+                    Image.file(
+                      imageFile,
+                      key: Key('sale_grid_image_${p.id}'),
+                      fit: BoxFit.cover,
+                      width: double.infinity,
+                      height: double.infinity,
+                      errorBuilder: (_, __, ___) => _buildGridImagePlaceholder(item, isDark),
+                    )
+                  else
+                    _buildGridImagePlaceholder(item, isDark),
+                  if (_sortMode == ProductSortMode.popularity && popularity > 0)
+                    Positioned(
+                      top: 6,
+                      left: 6,
+                      child: Container(
+                        padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
+                        decoration: BoxDecoration(
+                          color: isDark
+                              ? Colors.black.withValues(alpha: 0.72)
+                              : Colors.amber.shade50.withValues(alpha: 0.94),
+                          borderRadius: BorderRadius.circular(6),
+                          border: Border.all(color: Colors.amber.withValues(alpha: 0.7)),
+                        ),
+                        child: Row(
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            const Icon(Icons.local_fire_department, size: 11, color: Colors.amber),
+                            const SizedBox(width: 2),
+                            Text(
+                              isAm ? '$popularity የተሸጠ' : '$popularity sold',
+                              style: TextStyle(
+                                fontSize: 10,
+                                fontWeight: FontWeight.bold,
+                                color: isDark ? Colors.amber.shade200 : Colors.amber.shade900,
+                              ),
+                            ),
+                          ],
+                        ),
+                      ),
+                    ),
+                  if (inCartMilli > 0)
+                    Positioned(
+                      top: 6,
+                      right: 6,
+                      child: Container(
+                        padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 3),
+                        decoration: BoxDecoration(
+                          color: Colors.deepOrange,
+                          borderRadius: BorderRadius.circular(8),
+                        ),
+                        child: Text(
+                          '🛒 ${QuantityFormatter.formatDisplay(inCartMilli)}',
+                          style: const TextStyle(
+                            fontSize: 11,
+                            fontWeight: FontWeight.bold,
+                            color: Colors.white,
+                          ),
+                        ),
+                      ),
+                    ),
+                ],
+              ),
+            ),
+            Padding(
+              padding: const EdgeInsets.fromLTRB(10, 8, 10, 9),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  Text(
+                    p.displayName,
+                    maxLines: 2,
+                    overflow: TextOverflow.ellipsis,
+                    style: const TextStyle(
+                      fontWeight: FontWeight.w600,
+                      fontSize: 13.5,
+                      height: 1.2,
+                    ),
+                  ),
+                  const SizedBox(height: 4),
+                  Row(
+                    children: [
+                      Expanded(
+                        child: Text(
+                          MoneyFormatter.formatCents(p.sellPriceCents),
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: const TextStyle(
+                            fontWeight: FontWeight.bold,
+                            fontSize: 13.5,
+                            color: Colors.deepOrange,
+                          ),
+                        ),
+                      ),
+                      const Icon(
+                        Icons.add_circle_outline,
+                        size: 18,
+                        color: Colors.deepOrange,
+                      ),
+                    ],
+                  ),
+                  const SizedBox(height: 2),
+                  Text(
+                    stockLabel,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: TextStyle(
+                      fontSize: 11.5,
+                      color: stockColor,
+                    ),
+                  ),
+                ],
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  Widget _buildViewModeToggle(bool isAm) {
+    final colorScheme = Theme.of(context).colorScheme;
+    final isList = _viewMode == SaleViewMode.list;
+
+    return Container(
+      height: 36,
+      decoration: BoxDecoration(
+        borderRadius: BorderRadius.circular(8),
+        border: Border.all(
+          color: colorScheme.outline.withValues(alpha: 0.6),
+        ),
+      ),
+      child: Row(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          Tooltip(
+            message: isAm ? 'ዝርዝር እይታ' : 'List view',
+            child: InkWell(
+              key: const Key('sale_view_list_btn'),
+              borderRadius: const BorderRadius.horizontal(left: Radius.circular(7)),
+              onTap: () => _setViewMode(SaleViewMode.list),
+              child: Container(
+                padding: const EdgeInsets.symmetric(horizontal: 9),
+                height: double.infinity,
+                decoration: BoxDecoration(
+                  color: isList ? colorScheme.primaryContainer : Colors.transparent,
+                  borderRadius: const BorderRadius.horizontal(left: Radius.circular(7)),
+                ),
+                child: Icon(
+                  Icons.view_list_rounded,
+                  size: 19,
+                  color: isList ? colorScheme.primary : colorScheme.onSurfaceVariant,
+                ),
+              ),
+            ),
+          ),
+          Container(
+            width: 1,
+            height: 20,
+            color: colorScheme.outline.withValues(alpha: 0.4),
+          ),
+          Tooltip(
+            message: isAm ? 'ፍርግርግ እይታ' : 'Grid view',
+            child: InkWell(
+              key: const Key('sale_view_grid_btn'),
+              borderRadius: const BorderRadius.horizontal(right: Radius.circular(7)),
+              onTap: () => _setViewMode(SaleViewMode.grid),
+              child: Container(
+                padding: const EdgeInsets.symmetric(horizontal: 9),
+                height: double.infinity,
+                decoration: BoxDecoration(
+                  color: !isList ? colorScheme.primaryContainer : Colors.transparent,
+                  borderRadius: const BorderRadius.horizontal(right: Radius.circular(7)),
+                ),
+                child: Icon(
+                  Icons.grid_view_rounded,
+                  size: 18,
+                  color: !isList ? colorScheme.primary : colorScheme.onSurfaceVariant,
+                ),
+              ),
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
     final isAm = Localizations.localeOf(context).languageCode == 'am';
@@ -968,77 +1258,88 @@ class _SaleScreenState extends State<SaleScreen> {
             ),
           ),
 
-          // Header row with Product count and Sort Dropdown
+          // Header row with Product count, View Mode Toggle, and Sort Dropdown
           Padding(
             padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 4),
             child: Row(
               mainAxisAlignment: MainAxisAlignment.spaceBetween,
               children: [
-                Text(
-                  isAm ? 'ዕቃዎች (${products.length})' : 'Products (${products.length})',
-                  style: TextStyle(
-                    fontSize: 13,
-                    fontWeight: FontWeight.bold,
-                    color: Theme.of(context).colorScheme.onSurfaceVariant,
+                Expanded(
+                  child: Text(
+                    isAm ? 'ዕቃዎች (${products.length})' : 'Products (${products.length})',
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: TextStyle(
+                      fontSize: 13,
+                      fontWeight: FontWeight.bold,
+                      color: Theme.of(context).colorScheme.onSurfaceVariant,
+                    ),
                   ),
                 ),
-                Container(
-                  padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 0),
-                  height: 36,
-                  decoration: BoxDecoration(
-                    borderRadius: BorderRadius.circular(8),
-                    border: Border.all(
-                      color: Theme.of(context).colorScheme.outline.withValues(alpha: 0.6),
-                    ),
-                  ),
-                  child: DropdownButtonHideUnderline(
-                    child: DropdownButton<ProductSortMode>(
-                      value: _sortMode,
-                      icon: const Icon(Icons.arrow_drop_down, size: 20),
-                      isDense: true,
-                      style: TextStyle(
-                        fontSize: 12.5,
-                        fontWeight: FontWeight.w600,
-                        color: Theme.of(context).colorScheme.onSurface,
+                Row(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    _buildViewModeToggle(isAm),
+                    const SizedBox(width: 8),
+                    Container(
+                      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 0),
+                      height: 36,
+                      decoration: BoxDecoration(
+                        borderRadius: BorderRadius.circular(8),
+                        border: Border.all(
+                          color: Theme.of(context).colorScheme.outline.withValues(alpha: 0.6),
+                        ),
                       ),
-                      items: [
-                        DropdownMenuItem(
-                          value: ProductSortMode.alphabet,
-                          child: Row(
-                            mainAxisSize: MainAxisSize.min,
-                            children: [
-                              const Icon(Icons.sort_by_alpha, size: 15),
-                              const SizedBox(width: 6),
-                              Text(isAm ? 'በፊደል' : 'Alphabet'),
-                            ],
+                      child: DropdownButtonHideUnderline(
+                        child: DropdownButton<ProductSortMode>(
+                          value: _sortMode,
+                          icon: const Icon(Icons.arrow_drop_down, size: 20),
+                          isDense: true,
+                          style: TextStyle(
+                            fontSize: 12.5,
+                            fontWeight: FontWeight.w600,
+                            color: Theme.of(context).colorScheme.onSurface,
                           ),
+                          items: [
+                            DropdownMenuItem(
+                              value: ProductSortMode.alphabet,
+                              child: Row(
+                                mainAxisSize: MainAxisSize.min,
+                                children: [
+                                  const Icon(Icons.sort_by_alpha, size: 15),
+                                  const SizedBox(width: 6),
+                                  Text(isAm ? 'በፊደል' : 'Alphabet'),
+                                ],
+                              ),
+                            ),
+                            DropdownMenuItem(
+                              value: ProductSortMode.popularity,
+                              child: Row(
+                                mainAxisSize: MainAxisSize.min,
+                                children: [
+                                  const Icon(Icons.local_fire_department, size: 15, color: Colors.amber),
+                                  const SizedBox(width: 6),
+                                  Text(isAm ? 'በተወዳጅነት' : 'Popularity'),
+                                ],
+                              ),
+                            ),
+                          ],
+                          onChanged: (mode) {
+                            if (mode != null) {
+                              setState(() => _sortMode = mode);
+                            }
+                          },
                         ),
-                        DropdownMenuItem(
-                          value: ProductSortMode.popularity,
-                          child: Row(
-                            mainAxisSize: MainAxisSize.min,
-                            children: [
-                              const Icon(Icons.local_fire_department, size: 15, color: Colors.amber),
-                              const SizedBox(width: 6),
-                              Text(isAm ? 'በተወዳጅነት' : 'Popularity'),
-                            ],
-                          ),
-                        ),
-                      ],
-                      onChanged: (mode) {
-                        if (mode != null) {
-                          setState(() => _sortMode = mode);
-                        }
-                      },
+                      ),
                     ),
-                  ),
+                  ],
                 ),
               ],
             ),
           ),
           const Divider(height: 8),
 
-          // Products List occupying the main body space (space previously left for cart)
+          // Products List or Grid occupying the main body space
           Expanded(
             child: _isLoadingProducts
                 ? const Center(child: CircularProgressIndicator())
@@ -1058,13 +1359,34 @@ class _SaleScreenState extends State<SaleScreen> {
                           ],
                         ),
                       )
-                    : ListView.separated(
-                        itemCount: products.length,
-                        separatorBuilder: (_, __) => const Divider(height: 1),
-                        itemBuilder: (context, index) {
-                          return _buildProductTile(products[index]);
-                        },
-                      ),
+                    : _viewMode == SaleViewMode.grid
+                        ? LayoutBuilder(
+                            builder: (context, constraints) {
+                              final crossAxisCount = constraints.maxWidth >= 600 ? 3 : 2;
+                              return GridView.builder(
+                                key: const Key('sale_products_grid'),
+                                padding: const EdgeInsets.fromLTRB(12, 8, 12, 12),
+                                gridDelegate: SliverGridDelegateWithFixedCrossAxisCount(
+                                  crossAxisCount: crossAxisCount,
+                                  crossAxisSpacing: 10,
+                                  mainAxisSpacing: 10,
+                                  childAspectRatio: 0.74,
+                                ),
+                                itemCount: products.length,
+                                itemBuilder: (context, index) {
+                                  return _buildProductGridCard(products[index]);
+                                },
+                              );
+                            },
+                          )
+                        : ListView.separated(
+                            key: const Key('sale_products_list'),
+                            itemCount: products.length,
+                            separatorBuilder: (_, __) => const Divider(height: 1),
+                            itemBuilder: (context, index) {
+                              return _buildProductTile(products[index]);
+                            },
+                          ),
           ),
 
           // Bottom Finish Sale Bar

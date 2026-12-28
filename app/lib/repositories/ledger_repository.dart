@@ -2069,6 +2069,15 @@ class LedgerRepository {
     await setSetting('number_format', format);
   }
 
+  Future<String> getSaleViewMode() async {
+    final val = await getSetting('sale_view_mode', defaultValue: 'list');
+    return val == 'grid' ? 'grid' : 'list';
+  }
+
+  Future<void> setSaleViewMode(String mode) async {
+    await setSetting('sale_view_mode', mode == 'grid' ? 'grid' : 'list');
+  }
+
   // ==========================================
   // REPORTS & SQL AGGREGATES
   // ==========================================

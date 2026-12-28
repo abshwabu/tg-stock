@@ -338,4 +338,86 @@ void main() {
     await tester.pumpAndSettle();
     expect(find.text('No product found for barcode "UNKNOWN-999"'), findsOneWidget);
   });
+
+  testWidgets('SaleScreen defaults to list view, switches to grid view with image/placeholder, and remembers choice', (WidgetTester tester) async {
+    final pWithImage = await repo.createProduct(
+      name: 'Espresso Beans',
+      sellPriceCents: 45000,
+      openingStockMilli: 5000,
+      unit: 'kg',
+    );
+    final pWithoutImage = await repo.createProduct(
+      name: 'Sugar',
+      sellPriceCents: 12000,
+      openingStockMilli: 20000,
+      unit: 'kg',
+    );
+
+    // Save a valid 1x1 PNG synchronously at the product image path (avoids async file I/O in FakeAsync)
+    const validPngBytes = <int>[
+      0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A,
+      0x00, 0x00, 0x00, 0x0D, 0x49, 0x48, 0x44, 0x52,
+      0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x01,
+      0x08, 0x06, 0x00, 0x00, 0x00, 0x1F, 0x15, 0xC4,
+      0x89, 0x00, 0x00, 0x00, 0x0A, 0x49, 0x44, 0x41,
+      0x54, 0x78, 0x9C, 0x63, 0x00, 0x01, 0x00, 0x00,
+      0x05, 0x00, 0x01, 0x0D, 0x0A, 0x2D, 0xB4, 0x00,
+      0x00, 0x00, 0x00, 0x49, 0x45, 0x4E, 0x44, 0xAE,
+      0x42, 0x60, 0x82,
+    ];
+    final imgDir = Directory('${tempImgDir.path}/product_images')..createSync(recursive: true);
+    File('${imgDir.path}/${pWithImage.id}.jpg').writeAsBytesSync(validPngBytes);
+
+    // 1. Default view is List View
+    await tester.pumpWidget(buildTestWidget());
+    await tester.pumpAndSettle();
+
+    expect(find.byKey(const Key('sale_products_list')), findsOneWidget);
+    expect(find.byKey(const Key('sale_products_grid')), findsNothing);
+    expect(await repo.getSaleViewMode(), 'list');
+
+    // 2. Switch to Grid View
+    await tester.tap(find.byKey(const Key('sale_view_grid_btn')));
+    await tester.pumpAndSettle();
+
+    expect(find.byKey(const Key('sale_products_grid')), findsOneWidget);
+    expect(find.byKey(const Key('sale_products_list')), findsNothing);
+    expect(await repo.getSaleViewMode(), 'grid');
+
+    // Product with image renders Image.file; product without image renders placeholder
+    expect(find.byKey(Key('sale_grid_image_${pWithImage.id}')), findsOneWidget);
+    expect(find.byKey(Key('sale_grid_placeholder_${pWithImage.id}')), findsNothing);
+    expect(find.byKey(Key('sale_grid_placeholder_${pWithoutImage.id}')), findsOneWidget);
+    expect(find.byKey(Key('sale_grid_image_${pWithoutImage.id}')), findsNothing);
+
+    // Tapping a grid card opens quantity sheet and adds to cart
+    await tester.tap(find.byKey(Key('sale_grid_card_${pWithImage.id}')));
+    await tester.pumpAndSettle();
+    await tester.tap(find.textContaining('Add to Cart'));
+    await tester.pumpAndSettle();
+    expect(find.text('450.00 ETB'), findsWidgets);
+    expect(find.textContaining('🛒 1'), findsOneWidget);
+
+    // 3. Re-mount a fresh SaleScreen -> remembers Grid View
+    await tester.pumpWidget(const SizedBox.shrink());
+    await tester.pumpAndSettle();
+    await tester.pumpWidget(buildTestWidget());
+    await tester.pumpAndSettle();
+
+    expect(find.byKey(const Key('sale_products_grid')), findsOneWidget);
+    expect(find.byKey(const Key('sale_products_list')), findsNothing);
+
+    // 4. Switch back to List View and re-mount -> remembers List View
+    await tester.tap(find.byKey(const Key('sale_view_list_btn')));
+    await tester.pumpAndSettle();
+    expect(await repo.getSaleViewMode(), 'list');
+
+    await tester.pumpWidget(const SizedBox.shrink());
+    await tester.pumpAndSettle();
+    await tester.pumpWidget(buildTestWidget());
+    await tester.pumpAndSettle();
+
+    expect(find.byKey(const Key('sale_products_list')), findsOneWidget);
+    expect(find.byKey(const Key('sale_products_grid')), findsNothing);
+  });
 }
