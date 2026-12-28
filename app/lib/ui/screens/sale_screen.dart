@@ -617,7 +617,7 @@ class _SaleScreenState extends State<SaleScreen> {
           locationId: _activeLocation?.id,
           onComplete: () async {
             HapticFeedback.lightImpact();
-            final notifService = NotificationService(repository: widget.repository);
+            final notifService = NotificationService.instance ?? NotificationService(repository: widget.repository);
             for (final item in itemsToNotify) {
               if (item.product.kind == 'stockable') {
                 final currentStock = await widget.repository.stockOf(

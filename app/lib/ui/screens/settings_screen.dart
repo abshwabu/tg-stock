@@ -100,9 +100,10 @@ class _SettingsScreenState extends State<SettingsScreen> {
   // Notification state
   bool _notificationsEnabled = true;
   bool _lowStockNotifications = true;
+  bool _importantNotifications = true;
   bool _dailySummaryEnabled = false;
   String _dailySummaryTime = '20:00';
-  bool _dubeReminderEnabled = false;
+  bool _dubeReminderEnabled = true;
   String _dubeReminderTime = '09:00';
 
   // Payment Methods & Dube
@@ -132,7 +133,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
     super.initState();
     _backupService = widget.backupService ?? BackupService(db: widget.db, repository: widget.repository);
     _exportService = ExportService(repository: widget.repository);
-    _notificationService = NotificationService(repository: widget.repository);
+    _notificationService = NotificationService.instance ?? NotificationService(repository: widget.repository);
     if (widget.userAccessService != null) {
       _accessService = widget.userAccessService!;
     } else if (UserAccessService.instance != null) {
@@ -189,8 +190,10 @@ class _SettingsScreenState extends State<SettingsScreen> {
     final lastBackup = await widget.repository.getLastBackupMs();
     final notifs = await widget.repository.isNotificationsEnabled();
     final lowNotifs = await widget.repository.isLowStockNotificationsEnabled();
+    final importantNotifs = await widget.repository.isImportantNotificationsEnabled();
     final dailySummary = await widget.repository.isDailySummaryNotificationEnabled();
     final dailyTime = await widget.repository.getDailySummaryTime();
+    final dubeReminderEnabled = await widget.repository.isDubeReminderEnabled();
 
     // Security
     final lockEnabled = await widget.repository.isAppLockEnabled();
@@ -249,8 +252,10 @@ class _SettingsScreenState extends State<SettingsScreen> {
         _lastBackupMs = lastBackup;
         _notificationsEnabled = notifs;
         _lowStockNotifications = lowNotifs;
+        _importantNotifications = importantNotifs;
         _dailySummaryEnabled = dailySummary;
         _dailySummaryTime = dailyTime;
+        _dubeReminderEnabled = dubeReminderEnabled;
         _paymentMethodsEnabled = payMethods;
         _dubeDefaultDays = dubeDays;
         _requireReference = reqRef;
@@ -1595,6 +1600,29 @@ class _SettingsScreenState extends State<SettingsScreen> {
                           },
                         ),
                         const Divider(height: 1),
+                        SwitchListTile(
+                          secondary: const Icon(Icons.verified_user_outlined, color: Color(0xFF0F766E)),
+                          title: Text(
+                            _t(
+                              en: 'License & Important Alerts',
+                              am: 'የፈቃድ እና አስፈላጊ ማሳሰቢያዎች',
+                              om: 'Beeksisa Hayyamaa fi Barbaachisaa',
+                            ),
+                          ),
+                          subtitle: Text(
+                            _t(
+                              en: 'License expiry, backup reminders, updates & verified payments',
+                              am: 'የፈቃድ ጊዜ፣ ባካፕ፣ ማሻሻያ እና የተረጋገጡ ክፍያዎች',
+                              om: 'Yeroo dhumaa hayyamaa, koppii, haaromsaa fi kaffaltii',
+                            ),
+                          ),
+                          value: _importantNotifications,
+                          onChanged: (val) async {
+                            await widget.repository.setImportantNotificationsEnabled(val);
+                            await _loadAllSettings();
+                          },
+                        ),
+                        const Divider(height: 1),
                         ListTile(
                           leading: const Icon(Icons.low_priority_outlined),
                           title: Text(isAm ? 'ነባሪ ዝቅተኛ ስቶክ መጠን' : 'Default Low Stock Threshold'),
@@ -1643,6 +1671,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
                           value: _dubeReminderEnabled,
                           onChanged: (val) async {
                             setState(() => _dubeReminderEnabled = val);
+                            await widget.repository.setDubeReminderEnabled(val);
                             await _notificationService.scheduleDubeDueReminder(
                               enabled: val,
                               timeStr: _dubeReminderTime,
@@ -1659,6 +1688,48 @@ class _SettingsScreenState extends State<SettingsScreen> {
                             onTap: _pickDubeReminderTime,
                           ),
                         ],
+                        const Divider(height: 1),
+                        ListTile(
+                          key: const Key('settings_test_notif_btn'),
+                          leading: const Icon(Icons.notifications_active_rounded, color: Color(0xFF0F766E)),
+                          title: Text(
+                            _t(
+                              en: 'Send Test Notification',
+                              am: 'የሙከራ ማሳወቂያ ላክ',
+                              om: 'Beeksisa Yaalii Ergi',
+                            ),
+                          ),
+                          subtitle: Text(
+                            _t(
+                              en: 'Verify that local alerts appear on this phone',
+                              am: 'ማሳወቂያዎች በዚህ ስልክ ላይ እንደሚታዩ ያረጋግጡ',
+                              om: 'Beeksisni bilbila kana irratti mul\'achuu mirkaneessi',
+                            ),
+                          ),
+                          trailing: const Icon(Icons.send_rounded, size: 18),
+                          onTap: () async {
+                            final messenger = ScaffoldMessenger.of(context);
+                            final sent = await _notificationService.sendTestNotification();
+                            if (!mounted) return;
+                            messenger.showSnackBar(
+                              SnackBar(
+                                content: Text(
+                                  sent
+                                      ? _t(
+                                          en: 'Test notification sent! Check your status bar.',
+                                          am: 'የሙከራ ማሳወቂያ ተልኳል! የስልክዎን የማሳወቂያ አሞሌ ይመልከቱ።',
+                                          om: 'Beeksisni yaalii ergameera!',
+                                        )
+                                      : _t(
+                                          en: 'Could not send notification. Check Android notification permission.',
+                                          am: 'ማሳወቂያ መላክ አልተቻለም። የስልክ ማሳወቂያ ፈቃድን ይፈትሹ።',
+                                          om: 'Beeksisa erguun hin danda\'amne.',
+                                        ),
+                                ),
+                              ),
+                            );
+                          },
+                        ),
                       ],
                     ],
                   ),

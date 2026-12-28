@@ -10,6 +10,7 @@ import '../../services/backup_service.dart';
 import '../../services/licensing/clock_service.dart';
 import '../../services/licensing/install_id_service.dart';
 import '../../services/licensing/license_gate.dart';
+import '../../services/notification_service.dart';
 import '../../services/sync_engine.dart';
 import '../../services/user_access_service.dart';
 import '../../utils/money_formatter.dart';
@@ -42,6 +43,7 @@ class HomeScreen extends StatefulWidget {
   final ClockService? clockService;
   final InstallIdService? installIdService;
   final UserAccessService? userAccessService;
+  final NotificationService? notificationService;
 
   const HomeScreen({
     super.key,
@@ -55,6 +57,7 @@ class HomeScreen extends StatefulWidget {
     this.clockService,
     this.installIdService,
     this.userAccessService,
+    this.notificationService,
   });
 
   @override
@@ -64,8 +67,10 @@ class HomeScreen extends StatefulWidget {
 class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
   late final BackupService _backupService;
   late final UserAccessService _accessService;
+  late final NotificationService _notificationService;
   bool _ownsAccessService = false;
   UserPermissions _perms = UserPermissions.ownerDefault;
+  List<AppAlertItem> _activeAlerts = [];
   String _shopName = 'Inventory';
   String _language = 'am';
   bool _langOmEnabled = false;
@@ -88,6 +93,9 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
   void initState() {
     super.initState();
     _backupService = BackupService(db: widget.db, repository: widget.repository);
+    _notificationService = widget.notificationService ??
+        NotificationService.instance ??
+        NotificationService(repository: widget.repository);
     if (widget.userAccessService != null) {
       _accessService = widget.userAccessService!;
     } else if (UserAccessService.instance != null) {
@@ -145,6 +153,21 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
       updateInfo = await widget.updateService!.checkForUpdate();
     }
 
+    final currentPerms = _accessService.current;
+    final effectiveUpdateInfo = updateInfo ?? _updateInfo;
+    await _notificationService.runAppLevelChecks(
+      licenseGate: widget.licenseGate,
+      backupService: _backupService,
+      updateInfo: effectiveUpdateInfo,
+      perms: currentPerms,
+    );
+    final activeAlerts = await _notificationService.collectActiveAlerts(
+      licenseGate: widget.licenseGate,
+      backupService: _backupService,
+      updateInfo: effectiveUpdateInfo,
+      perms: currentPerms,
+    );
+
     if (mounted) {
       setState(() {
         _shopName = name;
@@ -156,11 +179,254 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
         _isOnline = isOnline;
         _lastBackupMs = lastBackup;
         _isBackupOverdue = isOverdue;
+        _activeAlerts = activeAlerts;
         if (updateInfo != null) {
           _updateInfo = updateInfo;
         }
       });
     }
+  }
+
+  Future<void> _handleAlertTap(AppAlertItem alert) async {
+    switch (alert.kind) {
+      case AppAlertKind.license:
+        if (widget.licenseGate != null && widget.installIdService != null) {
+          await Navigator.of(context).push(
+            MaterialPageRoute(
+              builder: (ctx) => LicenseScreen(
+                licenseGate: widget.licenseGate!,
+                installIdService: widget.installIdService!,
+                repository: widget.repository,
+                syncEngine: widget.syncEngine,
+              ),
+            ),
+          );
+          await _loadShopInfo();
+        }
+        break;
+      case AppAlertKind.lowStock:
+        if (_perms.canAccessProductsScreen) {
+          await Navigator.of(context).push(
+            MaterialPageRoute(
+              builder: (ctx) => ProductsScreen(
+                repository: widget.repository,
+                onMutation: _notifyMutation,
+                userAccessService: _accessService,
+              ),
+            ),
+          );
+          await _loadShopInfo();
+        }
+        break;
+      case AppAlertKind.dube:
+        if (_perms.canViewDube) {
+          await Navigator.of(context).push(
+            MaterialPageRoute(
+              builder: (ctx) => DubeScreen(
+                repository: widget.repository,
+                onMutation: _notifyMutation,
+              ),
+            ),
+          );
+          await _loadShopInfo();
+        }
+        break;
+      case AppAlertKind.backup:
+      case AppAlertKind.appUpdate:
+        await Navigator.of(context).push(
+          MaterialPageRoute(
+            builder: (ctx) => SettingsScreen(
+              apiClient: widget.apiClient,
+              authStorage: widget.authStorage,
+              syncEngine: widget.syncEngine,
+              repository: widget.repository,
+              db: widget.db,
+              licenseGate: widget.licenseGate,
+              installIdService: widget.installIdService,
+              userAccessService: _accessService,
+            ),
+          ),
+        );
+        await _loadShopInfo();
+        break;
+      case AppAlertKind.unverifiedPayments:
+        await Navigator.of(context).push(
+          MaterialPageRoute(
+            builder: (ctx) => HistoryScreen(
+              repository: widget.repository,
+              onMutation: _notifyMutation,
+              userAccessService: _accessService,
+            ),
+          ),
+        );
+        await _loadShopInfo();
+        break;
+    }
+  }
+
+  Future<void> _showAlertsSheet() async {
+    final alerts = await _notificationService.collectActiveAlerts(
+      licenseGate: widget.licenseGate,
+      backupService: _backupService,
+      updateInfo: _updateInfo,
+      perms: _perms,
+    );
+    if (!mounted) return;
+    setState(() => _activeAlerts = alerts);
+
+    await showModalBottomSheet<void>(
+      context: context,
+      isScrollControlled: true,
+      shape: const RoundedRectangleBorder(
+        borderRadius: BorderRadius.vertical(top: Radius.circular(20)),
+      ),
+      builder: (ctx) {
+        final isDark = Theme.of(ctx).brightness == Brightness.dark;
+        return SafeArea(
+          child: Padding(
+            padding: const EdgeInsets.fromLTRB(16, 12, 16, 20),
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                Center(
+                  child: Container(
+                    width: 40,
+                    height: 4,
+                    decoration: BoxDecoration(
+                      color: Theme.of(ctx).colorScheme.outlineVariant,
+                      borderRadius: BorderRadius.circular(2),
+                    ),
+                  ),
+                ),
+                const SizedBox(height: 12),
+                Row(
+                  children: [
+                    const Icon(Icons.notifications_active_outlined, size: 22),
+                    const SizedBox(width: 8),
+                    Expanded(
+                      child: Text(
+                        _t(
+                          en: 'Notifications (${alerts.length})',
+                          am: 'ማሳወቂያዎች (${alerts.length})',
+                          om: 'Beeksisa (${alerts.length})',
+                        ),
+                        style: const TextStyle(fontSize: 17, fontWeight: FontWeight.bold),
+                      ),
+                    ),
+                    IconButton(
+                      icon: const Icon(Icons.close),
+                      onPressed: () => Navigator.of(ctx).pop(),
+                    ),
+                  ],
+                ),
+                const Divider(height: 12),
+                if (alerts.isEmpty)
+                  Padding(
+                    padding: const EdgeInsets.symmetric(vertical: 28),
+                    child: Column(
+                      children: [
+                        Icon(
+                          Icons.check_circle_outline_rounded,
+                          size: 48,
+                          color: isDark ? AppColors.successDark : AppColors.success,
+                        ),
+                        const SizedBox(height: 10),
+                        Text(
+                          _t(
+                            en: 'All caught up! No active alerts.',
+                            am: 'ሁሉም ነገር ጥሩ ነው! ምንም ማሳሰቢያ የለም።',
+                            om: 'Hundumtuu gaariidha! Akeekkachiisni hin jiru.',
+                          ),
+                          style: TextStyle(
+                            fontSize: 14,
+                            color: Theme.of(ctx).colorScheme.onSurfaceVariant,
+                          ),
+                        ),
+                      ],
+                    ),
+                  )
+                else
+                  ConstrainedBox(
+                    constraints: BoxConstraints(
+                      maxHeight: MediaQuery.of(ctx).size.height * 0.55,
+                    ),
+                    child: ListView.separated(
+                      shrinkWrap: true,
+                      itemCount: alerts.length,
+                      separatorBuilder: (_, __) => const SizedBox(height: 8),
+                      itemBuilder: (ctx, i) {
+                        final alert = alerts[i];
+                        final tokens = switch (alert.severity) {
+                          AppAlertSeverity.critical => AppColors.dangerTokens(isDark),
+                          AppAlertSeverity.warning => AppColors.warningTokens(isDark),
+                          AppAlertSeverity.info => AppColors.infoTokens(isDark),
+                        };
+                        final icon = switch (alert.kind) {
+                          AppAlertKind.license => Icons.verified_user_outlined,
+                          AppAlertKind.lowStock => Icons.inventory_2_outlined,
+                          AppAlertKind.dube => Icons.account_balance_wallet_outlined,
+                          AppAlertKind.backup => Icons.backup_outlined,
+                          AppAlertKind.appUpdate => Icons.system_update_rounded,
+                          AppAlertKind.unverifiedPayments => Icons.receipt_long_outlined,
+                        };
+                        return Material(
+                          color: tokens.bg,
+                          borderRadius: BorderRadius.circular(12),
+                          child: InkWell(
+                            borderRadius: BorderRadius.circular(12),
+                            onTap: () {
+                              Navigator.of(ctx).pop();
+                              _handleAlertTap(alert);
+                            },
+                            child: Container(
+                              padding: const EdgeInsets.all(12),
+                              decoration: BoxDecoration(
+                                borderRadius: BorderRadius.circular(12),
+                                border: Border.all(color: tokens.border),
+                              ),
+                              child: Row(
+                                children: [
+                                  Icon(icon, color: tokens.fg, size: 22),
+                                  const SizedBox(width: 12),
+                                  Expanded(
+                                    child: Column(
+                                      crossAxisAlignment: CrossAxisAlignment.start,
+                                      children: [
+                                        Text(
+                                          alert.title,
+                                          style: TextStyle(
+                                            fontWeight: FontWeight.bold,
+                                            fontSize: 13.5,
+                                            color: tokens.fg,
+                                          ),
+                                        ),
+                                        const SizedBox(height: 2),
+                                        Text(
+                                          alert.subtitle,
+                                          style: TextStyle(
+                                            fontSize: 12,
+                                            color: Theme.of(ctx).colorScheme.onSurfaceVariant,
+                                          ),
+                                        ),
+                                      ],
+                                    ),
+                                  ),
+                                  Icon(Icons.chevron_right, color: tokens.fg, size: 20),
+                                ],
+                              ),
+                            ),
+                          ),
+                        );
+                      },
+                    ),
+                  ),
+              ],
+            ),
+          ),
+        );
+      },
+    );
   }
 
   Future<void> _shareBackupNow() async {
@@ -346,6 +612,17 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
                 },
               );
             },
+          ),
+          IconButton(
+            key: const Key('home_notifications_btn'),
+            icon: Badge.count(
+              count: _activeAlerts.length,
+              isLabelVisible: _activeAlerts.isNotEmpty,
+              child: const Icon(Icons.notifications_outlined),
+            ),
+            tooltip: _t(en: 'Notifications', am: 'ማሳወቂያዎች', om: 'Beeksisa'),
+            visualDensity: VisualDensity.compact,
+            onPressed: _showAlertsSheet,
           ),
           if (_perms.canViewReports)
             IconButton(

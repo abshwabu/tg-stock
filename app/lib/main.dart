@@ -12,8 +12,8 @@ import 'services/error_logger.dart';
 import 'services/licensing/clock_service.dart';
 import 'services/licensing/install_id_service.dart';
 import 'services/licensing/license_gate.dart';
-import 'services/licensing/license_notifications.dart';
 import 'services/licensing/license_storage.dart';
+import 'services/notification_service.dart';
 import 'services/payment_verification_service.dart';
 import 'services/sync_engine.dart';
 import 'services/user_access_service.dart';
@@ -71,6 +71,10 @@ void main() {
     userAccessService: userAccessService,
   );
 
+  // App-level local notifications coordinator (low stock, license, dube, backup, updates, payments)
+  final notificationService = NotificationService(repository: repository);
+  NotificationService.instance = notificationService;
+
   // Offline local SMS payment verification service.
   // When this phone is the owner's phone and pulls employee payments via sync,
   // it automatically checks them against local bank SMS and pushes ONLY the
@@ -79,6 +83,7 @@ void main() {
     db: db,
     authStorage: authStorage,
     onOutboxQueued: () => syncEngine.notifyLocalMutation(),
+    onPaymentsVerified: (count) => notificationService.notifyPaymentVerified(newlyVerified: count),
   );
   PaymentVerificationService.instance = paymentVerificationService;
   syncEngine.onPaymentsPulled = () async {
@@ -99,6 +104,7 @@ void main() {
     licenseGate: licenseGate,
     clockService: clockService,
     installIdService: installIdService,
+    notificationService: notificationService,
   ));
 }
 
@@ -112,6 +118,7 @@ class InventoryApp extends StatefulWidget {
   final LicenseGate? licenseGate;
   final ClockService? clockService;
   final InstallIdService? installIdService;
+  final NotificationService? notificationService;
 
   const InventoryApp({
     super.key,
@@ -124,6 +131,7 @@ class InventoryApp extends StatefulWidget {
     this.licenseGate,
     this.clockService,
     this.installIdService,
+    this.notificationService,
   });
 
   static InventoryAppState? of(BuildContext context) {
@@ -164,20 +172,28 @@ class InventoryAppState extends State<InventoryApp> {
   }
 
   Future<void> _checkAppEntry() async {
-    if (widget.clockService != null) {
-      await widget.clockService!.init();
-    }
-    if (widget.licenseGate != null) {
-      final res = await widget.licenseGate!.reevaluate();
-      final notifService = LicenseNotificationService();
-      await notifService.onLicenseEvaluated(result: res, langCode: _localeStr);
-    }
-
     final firstRun = await widget.repository.isFirstRunCompleted();
     final lockEnabled = await widget.repository.isAppLockEnabled();
     final pin = await widget.repository.getAppLockPin();
     final lang = await widget.repository.getLanguage();
     final themeStr = await widget.repository.getThemeMode();
+
+    if (widget.clockService != null) {
+      await widget.clockService!.init();
+    }
+
+    final notifService = widget.notificationService ?? NotificationService.instance;
+    if (notifService != null) {
+      await notifService.init();
+      await notifService.ensurePermissionRequestedOnce();
+    }
+
+    if (widget.licenseGate != null) {
+      final res = await widget.licenseGate!.reevaluate();
+      if (notifService != null) {
+        await notifService.checkAndNotifyLicense(res);
+      }
+    }
 
     final themeMode = switch (themeStr) {
       'light' => ThemeMode.light,
@@ -311,6 +327,7 @@ class InventoryAppState extends State<InventoryApp> {
         licenseGate: widget.licenseGate,
         clockService: widget.clockService,
         installIdService: widget.installIdService,
+        notificationService: widget.notificationService,
       );
     }
 

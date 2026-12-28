@@ -47,6 +47,7 @@ class PaymentVerificationService {
   final AuthStorage? authStorage;
   final VoidCallback? onStatusUpdated;
   final VoidCallback? onOutboxQueued;
+  Future<void> Function(int newlyVerified)? onPaymentsVerified;
   final ValueNotifier<int> revisionNotifier = ValueNotifier<int>(0);
 
   StreamSubscription<SmsMessageData>? _incomingSub;
@@ -58,6 +59,7 @@ class PaymentVerificationService {
     this.authStorage,
     this.onStatusUpdated,
     this.onOutboxQueued,
+    this.onPaymentsVerified,
   }) : smsSource = smsSource ?? MethodChannelSmsPlatformSource();
 
   Future<bool> isEnabled() async {
@@ -158,6 +160,9 @@ class PaymentVerificationService {
       scanNewSms: false,
       publishUnverifiedForNew: false,
     );
+    if (res.newlyVerified > 0) {
+      await onPaymentsVerified?.call(res.newlyVerified);
+    }
     return res.newlyVerified;
   }
 
@@ -230,6 +235,9 @@ class PaymentVerificationService {
         scanNewSms: false,
         publishUnverifiedForNew: publishUnverified,
       );
+      if (check.newlyVerified > 0) {
+        await onPaymentsVerified?.call(check.newlyVerified);
+      }
 
       return VerificationScanResult(
         smsParsed: parsedCount,

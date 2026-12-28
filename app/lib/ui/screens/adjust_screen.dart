@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 
 import '../../database/app_database.dart';
 import '../../repositories/ledger_repository.dart';
+import '../../services/notification_service.dart';
 import '../../utils/quantity_formatter.dart';
 import '../widgets/location_selector_chip.dart';
 
@@ -100,6 +101,12 @@ class _AdjustScreenState extends State<AdjustScreen> {
       widget.onMutation?.call();
 
       final newStock = await widget.repository.stockOf(_selectedProduct!.id, locationId: _activeLocation?.id);
+      final notifService = NotificationService.instance ?? NotificationService(repository: widget.repository);
+      await notifService.notifyLowStock(
+        product: _selectedProduct!,
+        currentStockMilli: newStock,
+        locationName: _activeLocation?.name,
+      );
       final diffStr = (_diffMilli > 0 ? '+' : '') + QuantityFormatter.formatDisplay(_diffMilli);
       final newStockStr = QuantityFormatter.formatDisplay(newStock);
 

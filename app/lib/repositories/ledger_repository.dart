@@ -1533,17 +1533,25 @@ class LedgerRepository {
   }
 
   /// Count of active products where stock is at or below their low stock threshold.
-  Future<int> lowStockCount() async {
-    final prods = await (db.select(db.products)..where((p) => p.deletedAtMs.isNull() & p.kind.equals('stockable'))).get();
-    int count = 0;
-    for (final p in prods) {
-      final stock = await stockOf(p.id);
-      final threshold = p.lowStockAtMilli ?? 5000; // 5.000 units default
-      if (stock <= threshold) {
-        count++;
+  Future<int> lowStockCount({String? locationId}) async {
+    final lowItems = await listLowStockProducts(locationId: locationId);
+    return lowItems.length;
+  }
+
+  /// Active stockable products whose stock is at or below their threshold
+  /// (falling back to the shop's configured default low-stock threshold).
+  Future<List<ProductWithStock>> listLowStockProducts({String? locationId}) async {
+    final defaultThreshold = await getDefaultLowStockThresholdMilli();
+    final prods = await listProducts(kindFilter: 'stockable', locationId: locationId);
+    final lowItems = <ProductWithStock>[];
+    for (final item in prods) {
+      final threshold = item.product.lowStockAtMilli ?? defaultThreshold;
+      if (item.stockMilli <= threshold) {
+        lowItems.add(item);
       }
     }
-    return count;
+    lowItems.sort((a, b) => a.stockMilli.compareTo(b.stockMilli));
+    return lowItems;
   }
 
   Stream<int> watchLowStockCount() {
@@ -1957,6 +1965,24 @@ class LedgerRepository {
 
   Future<void> setLowStockNotificationsEnabled(bool enabled) async {
     await setSetting('low_stock_notifications', enabled ? 'true' : 'false');
+  }
+
+  Future<bool> isImportantNotificationsEnabled() async {
+    final val = await getSetting('important_notifications', defaultValue: 'true');
+    return val == 'true';
+  }
+
+  Future<void> setImportantNotificationsEnabled(bool enabled) async {
+    await setSetting('important_notifications', enabled ? 'true' : 'false');
+  }
+
+  Future<bool> isDubeReminderEnabled() async {
+    final val = await getSetting('dube_reminder_enabled', defaultValue: 'true');
+    return val == 'true';
+  }
+
+  Future<void> setDubeReminderEnabled(bool enabled) async {
+    await setSetting('dube_reminder_enabled', enabled ? 'true' : 'false');
   }
 
   Future<bool> isDailySummaryNotificationEnabled() async {

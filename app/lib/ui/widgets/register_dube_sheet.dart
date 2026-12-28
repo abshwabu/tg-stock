@@ -437,7 +437,7 @@ class _RegisterDubeSheetState extends State<RegisterDubeSheet> {
 
       // Low stock check if items were provided
       if (_selectedItems.isNotEmpty) {
-        final notif = NotificationService(repository: widget.repository);
+        final notif = NotificationService.instance ?? NotificationService(repository: widget.repository);
         for (final item in _selectedItems) {
           if (item.product.kind == 'stockable') {
             final curStock = await widget.repository.stockOf(item.product.id);
