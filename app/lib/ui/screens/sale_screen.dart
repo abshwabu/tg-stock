@@ -673,6 +673,26 @@ class _SaleScreenState extends State<SaleScreen> {
     }
   }
 
+  Future<SaleLineItem?> _promptEditCartItem(SaleLineItem existing) async {
+    final product = existing.product;
+    final isService = product.kind == 'service';
+    final currentStock = isService ? 0 : await widget.repository.stockOf(product.id, locationId: _activeLocation?.id);
+
+    if (!mounted) return null;
+
+    return showModalBottomSheet<SaleLineItem>(
+      context: context,
+      isScrollControlled: true,
+      shape: const RoundedRectangleBorder(
+        borderRadius: BorderRadius.vertical(top: Radius.circular(16)),
+      ),
+      builder: (_) => _EditCartItemSheet(
+        existing: existing,
+        currentStockMilli: currentStock,
+      ),
+    );
+  }
+
   Future<void> _showCartSheet() async {
     final isAm = Localizations.localeOf(context).languageCode == 'am';
     if (_cart.isEmpty) {
@@ -691,8 +711,9 @@ class _SaleScreenState extends State<SaleScreen> {
       builder: (ctx) => StatefulBuilder(
         builder: (ctx, setSheetState) {
           final sheetIsAm = Localizations.localeOf(ctx).languageCode == 'am';
+          final colorScheme = Theme.of(ctx).colorScheme;
           return DraggableScrollableSheet(
-            initialChildSize: 0.6,
+            initialChildSize: 0.65,
             minChildSize: 0.35,
             maxChildSize: 0.9,
             expand: false,
@@ -705,7 +726,7 @@ class _SaleScreenState extends State<SaleScreen> {
                       width: 40,
                       height: 4,
                       decoration: BoxDecoration(
-                        color: Theme.of(ctx).colorScheme.outline,
+                        color: colorScheme.outline,
                         borderRadius: BorderRadius.circular(2),
                       ),
                     ),
@@ -740,38 +761,175 @@ class _SaleScreenState extends State<SaleScreen> {
                           ? Center(
                               child: Text(
                                 sheetIsAm ? 'ቅርጫቱ ባዶ ነው' : 'Cart is empty',
-                                style: TextStyle(color: Theme.of(ctx).colorScheme.onSurfaceVariant),
+                                style: TextStyle(color: colorScheme.onSurfaceVariant),
                               ),
                             )
                           : ListView.separated(
                               controller: scrollCtrl,
                               itemCount: _cart.length,
-                              separatorBuilder: (_, __) => const Divider(height: 12),
+                              separatorBuilder: (_, __) => const Divider(height: 14),
                               itemBuilder: (ctx, index) {
                                 final item = _cart[index];
                                 final qtyDisplay = QuantityFormatter.formatDisplay(item.qtyMilli);
-                                return ListTile(
-                                  contentPadding: EdgeInsets.zero,
-                                  title: Text(item.product.displayName, style: const TextStyle(fontWeight: FontWeight.bold)),
-                                  subtitle: Text(
-                                    '$qtyDisplay ${item.product.unit} × ${MoneyFormatter.formatCents(item.unitPriceCents)}',
-                                  ),
-                                  trailing: Row(
-                                    mainAxisSize: MainAxisSize.min,
+
+                                void adjustByOne(int deltaMilli) {
+                                  HapticFeedback.selectionClick();
+                                  final nextQty = item.qtyMilli + deltaMilli;
+                                  if (nextQty <= 0) {
+                                    setState(() => _cart.removeAt(index));
+                                    setSheetState(() {});
+                                    if (_cart.isEmpty) {
+                                      Navigator.of(ctx).pop();
+                                    }
+                                  } else {
+                                    setState(() {
+                                      _cart[index] = SaleLineItem(
+                                        product: item.product,
+                                        qtyMilli: nextQty,
+                                        unitPriceCents: item.unitPriceCents,
+                                      );
+                                    });
+                                    setSheetState(() {});
+                                  }
+                                }
+
+                                Future<void> editExact() async {
+                                  final updated = await _promptEditCartItem(item);
+                                  if (updated != null && mounted) {
+                                    setState(() => _cart[index] = updated);
+                                    setSheetState(() {});
+                                  }
+                                }
+
+                                return Padding(
+                                  padding: const EdgeInsets.symmetric(vertical: 4),
+                                  child: Column(
+                                    crossAxisAlignment: CrossAxisAlignment.start,
                                     children: [
-                                      Text(
-                                        MoneyFormatter.formatCents(item.totalCents),
-                                        style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 15),
+                                      Row(
+                                        children: [
+                                          Expanded(
+                                            child: InkWell(
+                                              onTap: editExact,
+                                              borderRadius: BorderRadius.circular(6),
+                                              child: Column(
+                                                crossAxisAlignment: CrossAxisAlignment.start,
+                                                children: [
+                                                  Text(
+                                                    item.product.displayName,
+                                                    style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 15),
+                                                  ),
+                                                  const SizedBox(height: 2),
+                                                  Text(
+                                                    '$qtyDisplay ${item.product.unit} × ${MoneyFormatter.formatCents(item.unitPriceCents)}',
+                                                    style: TextStyle(
+                                                      fontSize: 12.5,
+                                                      color: colorScheme.onSurfaceVariant,
+                                                    ),
+                                                  ),
+                                                ],
+                                              ),
+                                            ),
+                                          ),
+                                          const SizedBox(width: 8),
+                                          Text(
+                                            MoneyFormatter.formatCents(item.totalCents),
+                                            style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 15),
+                                          ),
+                                          IconButton(
+                                            key: Key('cart_remove_$index'),
+                                            icon: const Icon(Icons.close, size: 18, color: Colors.red),
+                                            tooltip: sheetIsAm ? 'አስወግድ' : 'Remove',
+                                            visualDensity: VisualDensity.compact,
+                                            onPressed: () {
+                                              setState(() => _cart.removeAt(index));
+                                              setSheetState(() {});
+                                              if (_cart.isEmpty) {
+                                                Navigator.of(ctx).pop();
+                                              }
+                                            },
+                                          ),
+                                        ],
                                       ),
-                                      IconButton(
-                                        icon: const Icon(Icons.close, size: 18, color: Colors.red),
-                                        onPressed: () {
-                                          setState(() => _cart.removeAt(index));
-                                          setSheetState(() {});
-                                          if (_cart.isEmpty) {
-                                            Navigator.of(ctx).pop();
-                                          }
-                                        },
+                                      const SizedBox(height: 8),
+                                      Row(
+                                        children: [
+                                          Container(
+                                            height: 36,
+                                            decoration: BoxDecoration(
+                                              borderRadius: BorderRadius.circular(8),
+                                              border: Border.all(
+                                                color: colorScheme.outline.withValues(alpha: 0.7),
+                                              ),
+                                            ),
+                                            child: Row(
+                                              mainAxisSize: MainAxisSize.min,
+                                              children: [
+                                                InkWell(
+                                                  key: Key('cart_dec_$index'),
+                                                  borderRadius: const BorderRadius.horizontal(left: Radius.circular(7)),
+                                                  onTap: () => adjustByOne(-1000),
+                                                  child: Padding(
+                                                    padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+                                                    child: Icon(
+                                                      item.qtyMilli <= 1000 ? Icons.delete_outline : Icons.remove,
+                                                      size: 18,
+                                                      color: item.qtyMilli <= 1000 ? Colors.red : colorScheme.onSurface,
+                                                    ),
+                                                  ),
+                                                ),
+                                                Container(
+                                                  width: 1,
+                                                  height: 22,
+                                                  color: colorScheme.outline.withValues(alpha: 0.4),
+                                                ),
+                                                InkWell(
+                                                  key: Key('cart_qty_$index'),
+                                                  onTap: editExact,
+                                                  child: Padding(
+                                                    padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
+                                                    child: Row(
+                                                      mainAxisSize: MainAxisSize.min,
+                                                      children: [
+                                                        Text(
+                                                          '$qtyDisplay ${item.product.unit}',
+                                                          style: const TextStyle(
+                                                            fontWeight: FontWeight.bold,
+                                                            fontSize: 13.5,
+                                                          ),
+                                                        ),
+                                                        const SizedBox(width: 4),
+                                                        Icon(
+                                                          Icons.edit_outlined,
+                                                          size: 13,
+                                                          color: colorScheme.onSurfaceVariant,
+                                                        ),
+                                                      ],
+                                                    ),
+                                                  ),
+                                                ),
+                                                Container(
+                                                  width: 1,
+                                                  height: 22,
+                                                  color: colorScheme.outline.withValues(alpha: 0.4),
+                                                ),
+                                                InkWell(
+                                                  key: Key('cart_inc_$index'),
+                                                  borderRadius: const BorderRadius.horizontal(right: Radius.circular(7)),
+                                                  onTap: () => adjustByOne(1000),
+                                                  child: const Padding(
+                                                    padding: EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+                                                    child: Icon(
+                                                      Icons.add,
+                                                      size: 18,
+                                                      color: Colors.deepOrange,
+                                                    ),
+                                                  ),
+                                                ),
+                                              ],
+                                            ),
+                                          ),
+                                        ],
                                       ),
                                     ],
                                   ),
@@ -788,7 +946,7 @@ class _SaleScreenState extends State<SaleScreen> {
                           children: [
                             Text(
                               sheetIsAm ? 'ጠቅላላ ድምር:' : 'Total:',
-                              style: TextStyle(fontSize: 12, color: Theme.of(ctx).colorScheme.onSurfaceVariant),
+                              style: TextStyle(fontSize: 12, color: colorScheme.onSurfaceVariant),
                             ),
                             Text(
                               MoneyFormatter.formatCents(_cartTotalCents),
@@ -1462,6 +1620,198 @@ class _SaleScreenState extends State<SaleScreen> {
                   ),
                 ],
               ),
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+class _EditCartItemSheet extends StatefulWidget {
+  final SaleLineItem existing;
+  final int currentStockMilli;
+
+  const _EditCartItemSheet({
+    required this.existing,
+    required this.currentStockMilli,
+  });
+
+  @override
+  State<_EditCartItemSheet> createState() => _EditCartItemSheetState();
+}
+
+class _EditCartItemSheetState extends State<_EditCartItemSheet> {
+  late int _qtyMilli;
+  late int _priceCents;
+  late final TextEditingController _qtyCtrl;
+  late final TextEditingController _priceCtrl;
+
+  @override
+  void initState() {
+    super.initState();
+    _qtyMilli = widget.existing.qtyMilli;
+    _priceCents = widget.existing.unitPriceCents;
+    _qtyCtrl = TextEditingController(text: QuantityFormatter.formatDisplay(_qtyMilli));
+    _priceCtrl = TextEditingController(text: (_priceCents / 100).toStringAsFixed(2));
+  }
+
+  @override
+  void dispose() {
+    _qtyCtrl.dispose();
+    _priceCtrl.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final product = widget.existing.product;
+    final isService = product.kind == 'service';
+    final isConsumable = product.kind == 'consumable';
+    final isDark = Theme.of(context).brightness == Brightness.dark;
+    final isAm = Localizations.localeOf(context).languageCode == 'am';
+    final warningTokens = AppColors.warningTokens(isDark);
+    final stockWarning = !isService && !isConsumable && (widget.currentStockMilli < _qtyMilli);
+
+    return Padding(
+      padding: EdgeInsets.only(
+        left: 20,
+        right: 20,
+        top: 20,
+        bottom: MediaQuery.of(context).viewInsets.bottom + 20,
+      ),
+      child: Column(
+        mainAxisSize: MainAxisSize.min,
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          Text(
+            product.displayName,
+            style: const TextStyle(fontSize: 18, fontWeight: FontWeight.bold),
+          ),
+          const SizedBox(height: 4),
+          if (!isService && !isConsumable)
+            Text(
+              isAm
+                  ? 'ያለ ስቶክ: ${QuantityFormatter.formatDisplay(widget.currentStockMilli)} ${product.unit}'
+                  : 'Available Stock: ${QuantityFormatter.formatDisplay(widget.currentStockMilli)} ${product.unit}',
+              style: TextStyle(
+                fontSize: 13,
+                fontWeight: FontWeight.w600,
+                color: widget.currentStockMilli <= 0
+                    ? (isDark ? const Color(0xFFF87171) : Colors.red)
+                    : (isDark ? const Color(0xFF4ADE80) : Colors.green.shade800),
+              ),
+            ),
+          if (stockWarning) ...[
+            const SizedBox(height: 6),
+            Container(
+              padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+              decoration: BoxDecoration(
+                color: warningTokens.bg,
+                borderRadius: BorderRadius.circular(6),
+                border: Border.all(color: warningTokens.border),
+              ),
+              child: Text(
+                isAm ? '⚠️ ማስጠንቀቂያ፡ ከተገኘው ስቶክ በላይ እየተጠየቀ ነው' : '⚠️ Warning: Requesting more than available stock',
+                style: TextStyle(fontSize: 12, color: warningTokens.fg, fontWeight: FontWeight.w600),
+              ),
+            ),
+          ],
+          const SizedBox(height: 14),
+          Row(
+            children: [1, 2, 5, 10].map((n) {
+              final isSelected = _qtyMilli == n * 1000;
+              return Expanded(
+                child: Padding(
+                  padding: const EdgeInsets.symmetric(horizontal: 3),
+                  child: OutlinedButton(
+                    style: OutlinedButton.styleFrom(
+                      backgroundColor: isSelected
+                          ? (isDark ? Colors.deepOrange.withValues(alpha: 0.25) : Colors.deepOrange.shade50)
+                          : null,
+                      side: BorderSide(
+                        color: isSelected ? Colors.deepOrange : Theme.of(context).colorScheme.outline,
+                        width: isSelected ? 2 : 1,
+                      ),
+                    ),
+                    onPressed: () {
+                      setState(() {
+                        _qtyMilli = n * 1000;
+                        _qtyCtrl.text = n.toString();
+                      });
+                    },
+                    child: Text(
+                      '$n',
+                      style: TextStyle(
+                        fontWeight: FontWeight.bold,
+                        color: isSelected ? Colors.deepOrange : Theme.of(context).colorScheme.onSurface,
+                      ),
+                    ),
+                  ),
+                ),
+              );
+            }).toList(),
+          ),
+          const SizedBox(height: 12),
+          Row(
+            children: [
+              Expanded(
+                child: TextField(
+                  key: const Key('cart_edit_qty_field'),
+                  controller: _qtyCtrl,
+                  autofocus: true,
+                  keyboardType: const TextInputType.numberWithOptions(decimal: true),
+                  decoration: InputDecoration(
+                    labelText: isAm ? 'መጠን (${product.unit})' : 'Quantity (${product.unit})',
+                    border: const OutlineInputBorder(),
+                  ),
+                  onChanged: (val) {
+                    setState(() {
+                      _qtyMilli = QuantityFormatter.parseQty(val);
+                    });
+                  },
+                ),
+              ),
+              const SizedBox(width: 12),
+              Expanded(
+                child: TextField(
+                  key: const Key('cart_edit_price_field'),
+                  controller: _priceCtrl,
+                  keyboardType: const TextInputType.numberWithOptions(decimal: true),
+                  decoration: InputDecoration(
+                    labelText: isAm ? 'የአንዱ ዋጋ (ብር)' : 'Unit Price (ETB)',
+                    border: const OutlineInputBorder(),
+                  ),
+                  onChanged: (val) {
+                    setState(() {
+                      _priceCents = MoneyFormatter.parseCents(val);
+                    });
+                  },
+                ),
+              ),
+            ],
+          ),
+          const SizedBox(height: 18),
+          FilledButton.icon(
+            key: const Key('cart_edit_save_btn'),
+            style: FilledButton.styleFrom(
+              backgroundColor: Colors.deepOrange,
+              padding: const EdgeInsets.symmetric(vertical: 14),
+            ),
+            onPressed: _qtyMilli <= 0
+                ? null
+                : () => Navigator.of(context).pop(
+                      SaleLineItem(
+                        product: product,
+                        qtyMilli: _qtyMilli,
+                        unitPriceCents: _priceCents,
+                      ),
+                    ),
+            icon: const Icon(Icons.check_rounded),
+            label: Text(
+              isAm
+                  ? 'መጠን አዘምን (${MoneyFormatter.formatCents((_qtyMilli * _priceCents) ~/ 1000)})'
+                  : 'Update (${MoneyFormatter.formatCents((_qtyMilli * _priceCents) ~/ 1000)})',
             ),
           ),
         ],

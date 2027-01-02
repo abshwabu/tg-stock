@@ -420,4 +420,74 @@ void main() {
     expect(find.byKey(const Key('sale_products_list')), findsOneWidget);
     expect(find.byKey(const Key('sale_products_grid')), findsNothing);
   });
+
+  testWidgets('Cart sheet allows incrementing, decrementing, and entering custom quantity without removing', (WidgetTester tester) async {
+    await repo.createProduct(
+      name: 'Flour',
+      sellPriceCents: 10000, // 100.00 ETB
+      openingStockMilli: 50000,
+      unit: 'kg',
+    );
+
+    await tester.pumpWidget(buildTestWidget());
+    await tester.pumpAndSettle();
+
+    // Add 2 kg to cart
+    await tester.tap(find.widgetWithText(ListTile, 'Flour'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('+2'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.textContaining('Add to Cart'));
+    await tester.pumpAndSettle();
+
+    // Open cart sheet
+    await tester.tap(find.textContaining('View Cart'));
+    await tester.pumpAndSettle();
+    expect(find.text('2 kg × 100.00 ETB'), findsOneWidget);
+    expect(find.text('200.00 ETB'), findsWidgets);
+
+    // Increment by 1 -> 3 kg (300.00 ETB)
+    await tester.tap(find.byKey(const Key('cart_inc_0')));
+    await tester.pumpAndSettle();
+    expect(find.text('3 kg × 100.00 ETB'), findsOneWidget);
+    expect(find.text('300.00 ETB'), findsWidgets);
+
+    // Decrement by 1 -> 2 kg (200.00 ETB)
+    await tester.tap(find.byKey(const Key('cart_dec_0')));
+    await tester.pumpAndSettle();
+    expect(find.text('2 kg × 100.00 ETB'), findsOneWidget);
+    expect(find.text('200.00 ETB'), findsWidgets);
+
+    // Tap quantity pill to set custom decimal quantity 4.5 kg -> 450.00 ETB
+    await tester.tap(find.byKey(const Key('cart_qty_0')));
+    await tester.pumpAndSettle();
+    await tester.enterText(find.byKey(const Key('cart_edit_qty_field')), '4.5');
+    await tester.pumpAndSettle();
+    await tester.tap(find.byKey(const Key('cart_edit_save_btn')));
+    await tester.pumpAndSettle();
+
+    expect(find.text('4.5 kg × 100.00 ETB'), findsOneWidget);
+    expect(find.text('450.00 ETB'), findsWidgets);
+
+    // Close cart and verify underlying SaleScreen total & badge updated
+    await tester.tap(find.byTooltip('Close Cart'));
+    await tester.pumpAndSettle();
+    expect(find.text('450.00 ETB'), findsOneWidget);
+    expect(find.textContaining('🛒 4.5 kg'), findsOneWidget);
+
+    // Re-open cart, set qty to 1, then decrement to 0 -> removes item & closes cart
+    await tester.tap(find.textContaining('View Cart'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.byKey(const Key('cart_qty_0')));
+    await tester.pumpAndSettle();
+    await tester.enterText(find.byKey(const Key('cart_edit_qty_field')), '1');
+    await tester.pumpAndSettle();
+    await tester.tap(find.byKey(const Key('cart_edit_save_btn')));
+    await tester.pumpAndSettle();
+    expect(find.text('1 kg × 100.00 ETB'), findsOneWidget);
+
+    await tester.tap(find.byKey(const Key('cart_dec_0')));
+    await tester.pumpAndSettle();
+    expect(find.text('0.00 ETB'), findsOneWidget);
+  });
 }
